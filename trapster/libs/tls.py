@@ -30,7 +30,7 @@ def past_date(min_days, max_days):
     times (install, first start, renewal), never all within the same second.
     """
     seconds = random.uniform(min_days * 86400, max_days * 86400)
-    return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)
+    return datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=seconds)
 
 
 def make_cert(subject, key=None, key_size=2048, issuer=None, serial=None, serial_bytes=None,
@@ -50,7 +50,7 @@ def make_cert(subject, key=None, key_size=2048, issuer=None, serial=None, serial
     issuer_name, signing_key = (issuer[0].subject, issuer[1]) if issuer else (subject, key)
     if serial is None:
         serial = int.from_bytes(os.urandom(serial_bytes), "big") >> 1 if serial_bytes else x509.random_serial_number()
-    not_before = not_before or datetime.datetime.now(datetime.timezone.utc)
+    not_before = not_before or datetime.datetime.now(datetime.UTC)
     if not_after is None:
         not_after = not_before + datetime.timedelta(days=days)
         if years:
@@ -93,7 +93,7 @@ def _remaining_days(cert_path):
         cert = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
     except (OSError, ValueError):
         return None
-    return (cert.not_valid_after_utc - datetime.datetime.now(datetime.timezone.utc)).days
+    return (cert.not_valid_after_utc - datetime.datetime.now(datetime.UTC)).days
 
 
 def ensure_files(key_path, cert_path, generate, renew_within_days=None):

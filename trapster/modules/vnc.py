@@ -1,9 +1,8 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
-
 import binascii
 import os
 import struct
-from typing import Optional
+
+from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 #TODO add SSL support
 
@@ -127,7 +126,7 @@ class VncProtocol(BaseProtocol):
         self.state = None
         self.transport.close()
 
-    def connection_lost(self, exc: Optional[Exception]) -> None:
+    def connection_lost(self, exc: Exception | None) -> None:
         self.state = None
         self.transport.close()
 

@@ -30,7 +30,7 @@ MACROS = {"kex": ["KEX_SERVER_KEX", "KEX_DEFAULT_KEX"], "hostkey": ["KEX_DEFAULT
 
 
 def fetch(url):
-    with urllib.request.urlopen(url, timeout=30) as response:
+    with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 (fixed https URL)
         return response.read().decode(errors="replace")
 
 
@@ -53,7 +53,7 @@ def server_defaults(tag):
     probe = source + "\n" + "\n".join(
         f"@@{name}@@ " + next(m for m in macros if re.search(rf"define\s+{m}\b", source))
         for name, macros in MACROS.items())
-    expanded = subprocess.run(["cpp", "-P", *FLAGS, "-"], input=probe, capture_output=True,
+    expanded = subprocess.run(["cpp", "-P", *FLAGS, "-"], input=probe, capture_output=True,  # noqa: S603, S607 (dev script)
                               text=True, check=True).stdout
     return {name: "".join(re.findall(r'"([^"]*)"', re.search(rf"@@{name}@@ (.*)", expanded).group(1))).split(",")
             for name in MACROS}
@@ -80,7 +80,7 @@ def main():
         }
         if profile not in profiles:
             profiles.append(profile)
-        table["%d.%d" % version] = profiles.index(profile)
+        table[f"{version[0]}.{version[1]}"] = profiles.index(profile)
         print(tag, "-> profile", profiles.index(profile))
     with open(OUTPUT) as f:
         rhel = json.load(f).get("rhel")  # captured by hand, not generated

@@ -1,6 +1,3 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
-from trapster.libs.tls import StartTLS, ensure_files, make_cert, past_date, pem, server_context
-
 import datetime
 import itertools
 import logging
@@ -12,6 +9,9 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from trapster.libs.tls import StartTLS, ensure_files, make_cert, past_date, pem, server_context
+from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 DEFAULT_VERSION = "5.5.5-10.11.20-MariaDB"
 
@@ -80,7 +80,7 @@ def mariadb_tls():
     MariaDB >= 11.4 creates a new self-signed certificate at every start when none is
     configured: CN=MariaDB Server, RSA 4096, 10 years, no extension. Kept in memory.
     """
-    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
     cert, key = make_cert("MariaDB Server", key_size=4096, serial=1, not_before=now)
     return server_context(pem(cert), pem(key))
 
@@ -162,6 +162,7 @@ class MysqlProtocol(StartTLS, BaseProtocol):
         handler = getattr(self, "on_" + self.state, None)
         if handler:
             handler(seq, payload)
+        return None
 
     def on_handshake(self, seq, payload):
         caps = int.from_bytes(payload[:4].ljust(4, b"\x00"), "little")
@@ -169,7 +170,7 @@ class MysqlProtocol(StartTLS, BaseProtocol):
         if not caps & CLIENT_PROTOCOL_41:
             # pre-4.1 client: the error has no SQL state
             if self.mysql and self.family[1] == (5, 6):
-                return  # MySQL 5.6 keeps waiting
+                return None  # MySQL 5.6 keeps waiting
             if self.mysql and self.family[1] >= (5, 7):
                 return self.reject(1043, None, "Bad handshake", seq + 1)
             client = "MySQL" if self.mysql else "MariaDB"
@@ -180,7 +181,7 @@ class MysqlProtocol(StartTLS, BaseProtocol):
             # SSLRequest: the handshake response follows inside TLS
             self.encrypted = True
             self.start_tls(self.tls)
-            return
+            return None
 
         try:
             end = payload.index(b"\x00", 32)
@@ -209,8 +210,9 @@ class MysqlProtocol(StartTLS, BaseProtocol):
             self.state = "switch"
             self.transport.write(self.build_packet(
                 b"\xfe" + self.plugin.encode() + b"\x00" + self.scramble + b"\x00", seq + 1))
-            return
+            return None
         self.check_auth(seq, auth)
+        return None
 
     def on_switch(self, seq, payload):
         if self.plugin == SHA256 and payload == b"\x01":
@@ -220,6 +222,7 @@ class MysqlProtocol(StartTLS, BaseProtocol):
         if self.plugin == SHA256 and len(payload) == 256:
             return self.on_sha2_rsa(seq, payload)
         self.check_auth(seq, payload)
+        return None
 
     def send_public_key(self, seq):
         self.state = "sha2_rsa"
@@ -248,12 +251,13 @@ class MysqlProtocol(StartTLS, BaseProtocol):
         if payload == b"\x02":
             return self.send_public_key(seq)  # request for the server RSA public key
         self.on_sha2_rsa(seq, payload)
+        return None
 
     def on_sha2_rsa(self, seq, payload):
         # password XOR scramble, encrypted with the RSA public key
         try:
-            clear = self.rsa_key.decrypt(payload, padding.OAEP(mgf=padding.MGF1(hashes.SHA1()),
-                                                               algorithm=hashes.SHA1(), label=None))
+            clear = self.rsa_key.decrypt(payload, padding.OAEP(mgf=padding.MGF1(hashes.SHA1()),  # noqa: S303 (MySQL protocol)
+                                                               algorithm=hashes.SHA1(), label=None))  # noqa: S303
             clear = bytes(c ^ self.scramble[i % 20] for i, c in enumerate(clear))
             self.password = clear.rstrip(b"\x00").decode(errors="backslashreplace")
         except ValueError:

@@ -1,9 +1,7 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
+from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 # Commands IIS knows (as listed by HELP); "*" marks the unimplemented ones
-IIS_COMMANDS = ("ABOR ACCT ADAT* ALLO APPE AUTH CCC CDUP CWD DELE ENC* EPRT EPSV FEAT HELP HOST LANG LIST "
-                "MDTM MIC* MKD MODE NLST NOOP OPTS PASS PASV PBSZ PORT PROT PWD QUIT REIN REST RETR RMD "
-                "RNFR RNTO SITE SIZE SMNT STAT STOR STOU STRU SYST TYPE USER XCUP XCWD XMKD XPWD XRMD").split()
+IIS_COMMANDS = ["ABOR", "ACCT", "ADAT*", "ALLO", "APPE", "AUTH", "CCC", "CDUP", "CWD", "DELE", "ENC*", "EPRT", "EPSV", "FEAT", "HELP", "HOST", "LANG", "LIST", "MDTM", "MIC*", "MKD", "MODE", "NLST", "NOOP", "OPTS", "PASS", "PASV", "PBSZ", "PORT", "PROT", "PWD", "QUIT", "REIN", "REST", "RETR", "RMD", "RNFR", "RNTO", "SITE", "SIZE", "SMNT", "STAT", "STOR", "STOU", "STRU", "SYST", "TYPE", "USER", "XCUP", "XCWD", "XMKD", "XPWD", "XRMD"]
 
 # Unauthenticated replies, captured from real servers.
 # Uppercase keys are commands allowed before login, lowercase keys are settings.

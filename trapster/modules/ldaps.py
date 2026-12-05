@@ -1,10 +1,16 @@
-from trapster.modules.ldap import LdapHoneypot
-from trapster.libs.tls import ensure_self_signed, server_context
+import asyncio
+import logging
 
 from cryptography import x509
 
-import asyncio
-import logging
+from trapster.libs.tls import ensure_self_signed, server_context
+from trapster.modules.ldap import LdapHoneypot, LdapProtocol
+
+
+class LdapsProtocol(LdapProtocol):
+    def __init__(self, config=None):
+        super().__init__(config=config)
+        self.protocol_name = "ldaps"
 
 
 class LdapsHoneypot(LdapHoneypot):
@@ -12,6 +18,7 @@ class LdapsHoneypot(LdapHoneypot):
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
+        self.handler = self.factory(LdapsProtocol, config=config)
 
         # Configured key/certificate files when both exist, otherwise a self-signed pair
         cn = f"{config.get('hostname', 'DC01')}.{config.get('domain', 'corp.local')}"

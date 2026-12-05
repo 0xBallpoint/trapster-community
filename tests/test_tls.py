@@ -1,4 +1,5 @@
 import datetime
+import pathlib
 from unittest.mock import MagicMock, patch
 
 from cryptography import x509
@@ -20,7 +21,7 @@ def test_make_cert_self_signed_and_signed_by_ca():
 
 
 def test_make_cert_serial_size_and_years():
-    start = datetime.datetime(2024, 2, 29, tzinfo=datetime.timezone.utc)
+    start = datetime.datetime(2024, 2, 29, tzinfo=datetime.UTC)
     cert, _ = make_cert("host", serial_bytes=16, not_before=start, years=1)
     assert cert.serial_number.bit_length() <= 127
     assert cert.not_valid_after_utc.date() == datetime.date(2025, 2, 28)
@@ -46,7 +47,7 @@ def test_ensure_files_writes_chain(tmp_path):
         cert, key = make_cert("server", issuer=(ca, ca_key))
         return key, [cert, ca]
     _, cert_path = ensure_files(tmp_path / "k.pem", tmp_path / "c.pem", generate)
-    assert len(x509.load_pem_x509_certificates(open(cert_path, "rb").read())) == 2
+    assert len(x509.load_pem_x509_certificates(pathlib.Path(cert_path).read_bytes())) == 2
 
 
 def test_server_context_from_files_and_memory(tmp_path):

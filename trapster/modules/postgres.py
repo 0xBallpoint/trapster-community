@@ -1,12 +1,12 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
-from trapster.libs.tls import StartTLS, server_context, snakeoil
-
 import base64
 import hashlib
 import logging
 import os
 import re
 import struct
+
+from trapster.libs.tls import StartTLS, server_context, snakeoil
+from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 DEFAULT_VERSION = "16"
 
@@ -89,13 +89,13 @@ class PostgresProtocol(StartTLS, BaseProtocol):
                 self.start_tls(self.tls)
             else:
                 self.transport.write(b"N")
-            return
+            return None
         if code == GSSENC_REQUEST and self.version not in ("9.6", "10", "11"):
             # compiled with GSSAPI (docker and distribution packages): accepted, then
             # the client's token fails without a keytab and the server closes
             self.transport.write(b"G")
             self.state = "gss"
-            return
+            return None
         if code == CANCEL_REQUEST:
             return self.close()
 
@@ -108,7 +108,7 @@ class PostgresProtocol(StartTLS, BaseProtocol):
             return self.close()
 
         params = data[8:length].split(b"\x00")
-        params = dict(zip(params[0::2], params[1::2]))
+        params = dict(zip(params[0::2], params[1::2], strict=False))
         self.startup = {k.decode(errors="backslashreplace"): v.decode(errors="backslashreplace") for k, v in params.items() if k}
         self.username = self.startup.get("user", "")
         if not self.username:
@@ -123,6 +123,7 @@ class PostgresProtocol(StartTLS, BaseProtocol):
                            + b"".join(o + b"\x00" for o in unknown_options))
         out += self.auth_request()
         self.transport.write(out)
+        return None
 
     def on_gss(self, data):
         self.close()
@@ -148,6 +149,7 @@ class PostgresProtocol(StartTLS, BaseProtocol):
             # crackable offline with the user name and the salt (hashcat -m 11100)
             self.details = f"salt={self.salt.hex()}"
         self.auth_failed()
+        return None
 
     def on_sasl_initial(self, data):
         try:
@@ -166,6 +168,7 @@ class PostgresProtocol(StartTLS, BaseProtocol):
         self.client_first = client_first
         self.state = "sasl_final"
         self.transport.write(message(b"R", struct.pack("!I", 11) + self.server_first.encode()))
+        return None
 
     def on_sasl_final(self, data):
         client_final = data[5:].decode(errors="backslashreplace")

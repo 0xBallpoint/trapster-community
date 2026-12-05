@@ -102,7 +102,7 @@ def login(protocol, transport):
 def test_failed_logins_then_disconnect(session):
     protocol, transport, loop = session
     login(protocol, transport)
-    for attempt in range(1, 6):
+    for _ in range(1, 6):
         protocol.data_received(b"root\r\n")
         protocol.data_received(b"toor\r\n")
         delay, callback = loop.timers[-1]
@@ -132,3 +132,17 @@ def test_backspace_is_echoed_and_kept_out_of_the_username(session):
     protocol.data_received(b"rooo\x7ft\r\x00")
     assert sent(transport) == b"rooo\x08 \x08t\r\nPassword: "
     assert protocol.username == b"root"
+
+
+@pytest.mark.parametrize("packets", [
+    [b"root\r\nsecret\r\n"],                      # a whole login in one packet (bots)
+    [b"root\r\x00secret\r\x00"],                  # CR NUL line endings
+    [b"root\r", b"\nsecret\r", b"\n"],            # CR and LF in separate packets
+    [b"r", b"o", b"o", b"t", b"\r", b"secret\n"],  # one key at a time
+])
+def test_generic_telnet_line_endings(packets):
+    protocol, transport = connect(telnet.TelnetProtocol(config={}))
+    for packet in packets:
+        protocol.data_received(packet)
+    logins = [c for c in protocol.logger.log.call_args_list if c.args[0] == "telnet." + protocol.logger.LOGIN]
+    assert len(logins) == 1 and logins[0].kwargs["extra"] == {"username": "root", "password": "secret"}

@@ -1,13 +1,12 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
-from trapster.libs.tls import StartTLS, ensure_self_signed, server_context
-from trapster.libs.ntlm import build_ntlm_type2
-
 import os
 import re
 import struct
 
 from cryptography import x509
 
+from trapster.libs.ntlm import build_ntlm_type2
+from trapster.libs.tls import StartTLS, ensure_self_signed, server_context
+from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 # RDP Security Protocol constants (MS-RDPBCGR 2.2.1.2.1)
 PROTOCOL_RDP      = 0x00000000
@@ -154,10 +153,9 @@ class RdpProtocol(StartTLS, BaseProtocol):
         n = len(value)
         if n < 0x80:
             return bytes([tag, n]) + value
-        elif n < 0x100:
+        if n < 0x100:
             return bytes([tag, 0x81, n]) + value
-        else:
-            return bytes([tag, 0x82, n >> 8, n & 0xff]) + value
+        return bytes([tag, 0x82, n >> 8, n & 0xff]) + value
 
     def _build_ntlm_challenge(self, negotiate):
         """NTLM CHALLENGE with this host's names and Windows version."""

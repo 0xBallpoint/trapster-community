@@ -1,5 +1,7 @@
 import asyncio
-import unittest
+import logging
+
+import pytest
 
 from trapster.logger import JsonLogger
 from trapster.modules.http import HttpHoneypot, TrustedProxyMiddleware
@@ -16,7 +18,7 @@ def scope_for(peer, headers=None, scope_type="http"):
     }
 
 
-class TrustedProxyMiddlewareTests(unittest.TestCase):
+class TestTrustedProxyMiddleware:
     def resolve(self, proxies, peer, headers=None):
         middleware = TrustedProxyMiddleware(app=None, trusted_proxies=proxies)
         scope = scope_for(peer, headers)
@@ -31,120 +33,72 @@ class TrustedProxyMiddlewareTests(unittest.TestCase):
         return scope["client"]
 
     def test_no_config_keeps_peer(self):
-        self.assertEqual(
-            self.resolve([], ("192.0.2.99", 1000), {"X-Forwarded-For": "1.2.3.4"}),
-            "192.0.2.99")
+        assert self.resolve([], ("192.0.2.99", 1000), {"X-Forwarded-For": "1.2.3.4"}) == "192.0.2.99"
 
     def test_trusted_peer_uses_xff(self):
-        self.assertEqual(
-            self.resolve(["127.0.0.1"], ("127.0.0.1", 1000),
-                         {"X-Forwarded-For": "203.0.113.7"}),
-            "203.0.113.7")
+        assert self.resolve(["127.0.0.1"], ("127.0.0.1", 1000), {"X-Forwarded-For": "203.0.113.7"}) == "203.0.113.7"
 
     def test_cidr_network_matches(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "203.0.113.7"}),
-            "203.0.113.7")
+        assert self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000), {"X-Forwarded-For": "203.0.113.7"}) == "203.0.113.7"
 
     def test_single_ip_matches_own_network(self):
-        self.assertEqual(
-            self.resolve(["127.0.0.1/32"], ("127.0.0.1", 1000),
-                         {"X-Forwarded-For": "203.0.113.7"}),
-            "203.0.113.7")
+        assert self.resolve(["127.0.0.1/32"], ("127.0.0.1", 1000), {"X-Forwarded-For": "203.0.113.7"}) == "203.0.113.7"
 
     def test_untrusted_peer_headers_ignored(self):
-        self.assertEqual(
-            self.resolve(["127.0.0.1"], ("198.51.100.9", 1000),
-                         {"X-Forwarded-For": "203.0.113.7"}),
-            "198.51.100.9")
+        assert self.resolve(["127.0.0.1"], ("198.51.100.9", 1000), {"X-Forwarded-For": "203.0.113.7"}) == \
+            "198.51.100.9"
 
     def test_untrusted_peer_x_real_ip_ignored(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("198.51.100.9", 1000),
-                         {"X-Real-IP": "203.0.113.7"}),
-            "198.51.100.9")
+        assert self.resolve(["10.0.0.0/8"], ("198.51.100.9", 1000), {"X-Real-IP": "203.0.113.7"}) == "198.51.100.9"
 
     def test_chain_rightmost_untrusted_wins(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "203.0.113.7, 10.9.9.9"}),
-            "203.0.113.7")
+        assert self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000), {"X-Forwarded-For": "203.0.113.7, 10.9.9.9"}) == \
+            "203.0.113.7"
 
     def test_chain_all_trusted_keeps_peer(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "10.9.9.9"}),
-            "10.1.2.3")
+        assert self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000), {"X-Forwarded-For": "10.9.9.9"}) == "10.1.2.3"
 
     def test_x_real_ip_fallback(self):
-        self.assertEqual(
-            self.resolve(["127.0.0.1"], ("127.0.0.1", 1000),
-                         {"X-Real-IP": "203.0.113.7"}),
-            "203.0.113.7")
+        assert self.resolve(["127.0.0.1"], ("127.0.0.1", 1000), {"X-Real-IP": "203.0.113.7"}) == "203.0.113.7"
     def test_x_real_ip_ignored_when_xff_present(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "garbage",
-                          "X-Real-IP": "203.0.113.7"}),
-            "10.1.2.3")
+        assert self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000), {"X-Forwarded-For": "garbage", "X-Real-IP": "203.0.113.7"}) == \
+            "10.1.2.3"
 
     def test_x_real_ip_ignored_when_chain_all_trusted(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "10.9.9.9",
-                          "X-Real-IP": "203.0.113.7"}),
-            "10.1.2.3")
+        assert self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000), {"X-Forwarded-For": "10.9.9.9", "X-Real-IP": "203.0.113.7"}) == \
+            "10.1.2.3"
 
     def test_garbage_xff_falls_back_to_peer(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "garbage"}),
-            "10.1.2.3")
+        assert self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000), {"X-Forwarded-For": "garbage"}) == "10.1.2.3"
 
     def test_empty_chain_entry_ends_walk(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "203.0.113.7,,10.9.9.9"}),
-            "10.1.2.3")
+        assert self.resolve(["10.0.0.0/8"], ("10.1.2.3", 1000), {"X-Forwarded-For": "203.0.113.7,,10.9.9.9"}) == \
+            "10.1.2.3"
 
     def test_ipv4_mapped_peer(self):
-        self.assertEqual(
-            self.resolve(["10.0.0.0/8"], ("::ffff:10.1.2.3", 1000),
-                         {"X-Forwarded-For": "203.0.113.7"}),
-            "203.0.113.7")
+        assert self.resolve(["10.0.0.0/8"], ("::ffff:10.1.2.3", 1000), {"X-Forwarded-For": "203.0.113.7"}) == \
+            "203.0.113.7"
 
     def test_ipv6_network(self):
-        self.assertEqual(
-            self.resolve(["fd00::/8"], ("fd00::1", 1000),
-                         {"X-Forwarded-For": "203.0.113.7"}),
-            "203.0.113.7")
+        assert self.resolve(["fd00::/8"], ("fd00::1", 1000), {"X-Forwarded-For": "203.0.113.7"}) == "203.0.113.7"
 
     def test_invalid_entry_ignored(self):
-        self.assertEqual(
-            self.resolve(["nonsense"], ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "203.0.113.7"}),
-            "10.1.2.3")
+        assert self.resolve(["nonsense"], ("10.1.2.3", 1000), {"X-Forwarded-For": "203.0.113.7"}) == "10.1.2.3"
 
     def test_multiple_xff_headers_joined_in_order(self):
-        self.assertEqual(
-            self.resolve_raw(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                             [(b"x-forwarded-for", b"1.1.1.1"),
-                              (b"x-forwarded-for", b"2.2.2.2")])[0],
-            "2.2.2.2")
+        assert self.resolve_raw(["10.0.0.0/8"], ("10.1.2.3", 1000), [(b"x-forwarded-for", b"1.1.1.1"), (b"x-forwarded-for", b"2.2.2.2")])[0] == \
+            "2.2.2.2"
 
     def test_multiple_x_real_ip_ignored(self):
-        self.assertEqual(
-            self.resolve_raw(["10.0.0.0/8"], ("10.1.2.3", 1000),
-                             [(b"x-real-ip", b"203.0.113.7"),
-                              (b"x-real-ip", b"198.51.100.9")])[0],
-            "10.1.2.3")
+        assert self.resolve_raw(["10.0.0.0/8"], ("10.1.2.3", 1000), [(b"x-real-ip", b"203.0.113.7"), (b"x-real-ip", b"198.51.100.9")])[0] == \
+            "10.1.2.3"
 
-    def test_zero_network_warns(self):
-        with self.assertLogs(level="WARNING"):
+    def test_zero_network_warns(self, caplog):
+        with caplog.at_level(logging.WARNING):
             middleware = TrustedProxyMiddleware(app=None,
                                                 trusted_proxies=["0.0.0.0/0"])
-        self.assertEqual(len(middleware.networks), 1)
+        assert any(r.levelno == logging.WARNING for r in caplog.records)
+        assert len(middleware.networks) == 1
 
     def test_port_preserved(self):
         middleware = TrustedProxyMiddleware(app=None,
@@ -152,7 +106,7 @@ class TrustedProxyMiddlewareTests(unittest.TestCase):
         scope = scope_for(("127.0.0.1", 4321),
                           {"X-Forwarded-For": "203.0.113.7"})
         middleware._resolve(scope)
-        self.assertEqual(scope["client"], ("203.0.113.7", 4321))
+        assert scope["client"] == ("203.0.113.7", 4321)
 
     def test_call_rewrites_http_scope_only(self):
         seen = []
@@ -169,19 +123,17 @@ class TrustedProxyMiddlewareTests(unittest.TestCase):
                              {"X-Forwarded-For": "203.0.113.7"},
                              scope_type="websocket")
         asyncio.run(middleware(ws_scope, None, None))
-        self.assertEqual(seen, [("203.0.113.7", 1000), ("127.0.0.1", 1000)])
+        assert seen == [("203.0.113.7", 1000), ("127.0.0.1", 1000)]
 
     def test_trusted_proxies_as_string(self):
-        self.assertEqual(
-            self.resolve("10.0.0.0/8", ("10.1.2.3", 1000),
-                         {"X-Forwarded-For": "203.0.113.7"}),
-            "203.0.113.7")
+        assert self.resolve("10.0.0.0/8", ("10.1.2.3", 1000), {"X-Forwarded-For": "203.0.113.7"}) == "203.0.113.7"
 
-    def test_host_bits_entry_warns(self):
-        with self.assertLogs(level="WARNING"):
+    def test_host_bits_entry_warns(self, caplog):
+        with caplog.at_level(logging.WARNING):
             middleware = TrustedProxyMiddleware(
                 app=None, trusted_proxies=["10.0.0.1/8"])
-        self.assertEqual(str(middleware.networks[0]), "10.0.0.0/8")
+        assert any(r.levelno == logging.WARNING for r in caplog.records)
+        assert str(middleware.networks[0]) == "10.0.0.0/8"
 
 
 class CaptureLogger(JsonLogger):
@@ -189,8 +141,8 @@ class CaptureLogger(JsonLogger):
         super().__init__(node_id)
         self.events = []
 
-    def log(self, logtype, transport, data='', extra={}):
-        event = self.parse_log(logtype, transport, data, extra)
+    def log(self, logtype, transport, data='', extra=None):
+        event = self.parse_log(logtype, transport, data, extra or {})
         if event:
             self.events.append(event)
         return event
@@ -253,7 +205,7 @@ class ReverseProxy:
                              self._pump(up_reader, writer))
 
 
-class HttpProxyPathTests(unittest.IsolatedAsyncioTestCase):
+class TestHttpProxyPath:
     async def logged_src_ip(self, client_headers):
         logger = CaptureLogger("trapster-test")
         config = {"port": 8893, "basic_auth": True,
@@ -278,20 +230,15 @@ class HttpProxyPathTests(unittest.IsolatedAsyncioTestCase):
         queries = [e for e in logger.events if e["logtype"] == "http.query"]
         return queries[-1]["src_ip"]
 
+    @pytest.mark.asyncio
     async def test_client_ip_logged_behind_proxy(self):
-        self.assertEqual(await self.logged_src_ip([]), "127.0.0.1")
+        assert await self.logged_src_ip([]) == "127.0.0.1"
 
+    @pytest.mark.asyncio
     async def test_spoofed_xff_dropped_behind_proxy(self):
-        self.assertEqual(
-            await self.logged_src_ip(["X-Forwarded-For: 203.0.113.7"]),
-            "127.0.0.1")
+        assert await self.logged_src_ip(["X-Forwarded-For: 203.0.113.7"]) == "127.0.0.1"
 
+    @pytest.mark.asyncio
     async def test_garbage_xff_and_spoofed_real_ip_dropped(self):
-        self.assertEqual(
-            await self.logged_src_ip(
-                ["X-Forwarded-For: garbage", "X-Real-IP: 203.0.113.7"]),
-            "127.0.0.1")
+        assert await self.logged_src_ip(["X-Forwarded-For: garbage", "X-Real-IP: 203.0.113.7"]) == "127.0.0.1"
 
-
-if __name__ == "__main__":
-    unittest.main()

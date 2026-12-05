@@ -1,4 +1,3 @@
-import hashlib
 import os
 import struct
 
@@ -6,10 +5,9 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from trapster.modules.mysql import MysqlProtocol, parse_version, DEFAULT_VERSION
+from trapster.modules.mysql import DEFAULT_VERSION, MysqlProtocol, parse_version
 
 from .base import connect
-
 
 # Greeting fields captured from the official docker images (default configuration)
 #   version: (capabilities low, charset, capabilities high, reserved bytes, auth plugin)

@@ -5,8 +5,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from trapster.modules.vnc import VncHoneypot
 from trapster.logger import JsonLogger
+from trapster.modules.vnc import VncHoneypot
 
 from .base import BaseServerTest
 

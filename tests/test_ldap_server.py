@@ -36,3 +36,9 @@ def test_anonymous_bind_and_rootdse_are_identified_as_active_directory():
 def test_functionality_level(level, value):
     protocol, _ = make_protocol(level=level)
     assert protocol.functionality_level == value
+
+
+def test_ldaps_events_are_named_ldaps():
+    from trapster.modules.ldaps import LdapsProtocol
+    protocol, _ = connect(LdapsProtocol(config={}))
+    assert protocol.logger.log.call_args.args[0] == "ldaps." + protocol.logger.CONNECTION

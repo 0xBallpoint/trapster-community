@@ -1,12 +1,14 @@
-import pytest
 import asyncio
 import socket
 from unittest.mock import MagicMock
 
-from trapster.modules.ftp import FtpHoneypot
+import pytest
+
 from trapster.logger import JsonLogger
+from trapster.modules.ftp import FtpHoneypot
 
 from .base import BaseServerTest
+
 
 class FTPTest(BaseServerTest):
     expected_user = "Please specify the password."
@@ -111,7 +113,8 @@ async def test_vsftpd_replies():
                 replies[cmd] = f.readline()
             for _ in range(3):
                 sock.sendall(b'USER a\r\nPASS b\r\n')
-                f.readline(); f.readline()
+                f.readline()
+                f.readline()
             replies['after_fails'] = f.readline()
             return replies
 

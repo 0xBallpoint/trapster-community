@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from trapster.modules.postgres import PostgresProtocol, VERSIONS, DEFAULT_VERSION
+from trapster.modules.postgres import DEFAULT_VERSION, VERSIONS, PostgresProtocol
 
 from .base import connect
 

@@ -1,15 +1,23 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot, pam_fail_delay
+import asyncio
+import datetime
+import functools
+import ipaddress
+import json
+import logging
+import os
+import random
+import re
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa, ed25519
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.backends import default_backend
-
-import asyncio, asyncssh, functools, os, datetime, json, logging, random, re, ipaddress
+import asyncssh
 from asyncssh.compression import get_compression_algs
 from asyncssh.encryption import get_encryption_algs
 from asyncssh.kex import get_kex_algs
 from asyncssh.mac import get_mac_algs
+from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+
+from trapster.modules.base import BaseHoneypot, BaseProtocol, pam_fail_delay
 
 # Optional AI import - gracefully handle when AI dependencies aren't installed
 try:
@@ -44,8 +52,8 @@ def openssh_algorithms(version):
         return None
     number = (int(match.group(1)), int(match.group(2)))
     rhel = OPENSSH_RELEASES["rhel"]
-    if not match.group(3) and "%d.%d" % number in rhel["releases"]:
-        profile = rhel["profiles"][rhel["releases"]["%d.%d" % number]]
+    if not match.group(3) and f"{number[0]}.{number[1]}" in rhel["releases"]:
+        profile = rhel["profiles"][rhel["releases"][f"{number[0]}.{number[1]}"]]
         return {name: list(algs) for name, algs in profile.items()}
     releases = sorted((tuple(map(int, r.split("."))), index) for r, index in OPENSSH_RELEASES["releases"].items())
     index = next((i for r, i in reversed(releases) if r <= number), releases[0][1])
@@ -202,7 +210,7 @@ async def handle_client(process: asyncssh.SSHServerProcess, config=None) -> None
             process.close()
             return
         except asyncssh.misc.TerminalSizeChanged:
-            process.stdout.write(f'\r')
+            process.stdout.write('\r')
             continue
 
         except Exception as e:

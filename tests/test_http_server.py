@@ -1,13 +1,13 @@
 import asyncio
 import re
 import socket
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
 
-from trapster.modules.http import HttpHoneypot
 from trapster.logger import JsonLogger
+from trapster.modules.http import HttpHoneypot
 
 from .base import BaseServerTest
 
@@ -28,7 +28,7 @@ CAPTURED_501_FOO = (f'{DOCTYPE}\n<html><head>\n<title>501 Not Implemented</title
 
 def request(raw):
     with socket.create_connection(("127.0.0.1", PORT), timeout=10) as sock:
-        sock.sendall(raw.encode())
+        sock.sendall(raw if isinstance(raw, bytes) else raw.encode())
         data = b""
         while chunk := sock.recv(65536):
             data += chunk
@@ -53,7 +53,7 @@ class DebianApacheTest(BaseServerTest):
         # ETag is Apache's size-mtime (microseconds), consistent with Last-Modified
         size, mtime_us = re.fullmatch(r'"([0-9a-f]+)-([0-9a-f]+)"', headers["ETag"]).groups()
         assert int(size, 16) == 10701
-        assert datetime.fromtimestamp(int(mtime_us, 16) // 1000000, timezone.utc).strftime(
+        assert datetime.fromtimestamp(int(mtime_us, 16) // 1000000, UTC).strftime(
             "%a, %d %b %Y %H:%M:%S GMT") == headers["Last-Modified"]
 
         status, headers, body = get("GET", "/", f'If-None-Match: {headers["ETag"]}\r\n')
@@ -70,6 +70,12 @@ class DebianApacheTest(BaseServerTest):
 
         status, headers, body = get("FOO", "/")
         assert (status, body) == ("HTTP/1.1 501 Not Implemented", CAPTURED_501_FOO)
+
+        # a form body that is not UTF-8 is served like any POST (no 500)
+        status, _, _ = request(f"POST / HTTP/1.1\r\nHost: www.example.lan:{PORT}\r\n"
+                               "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 4\r\n"
+                               "Connection: close\r\n\r\n".encode() + b"u=\xff\xfe")
+        assert status == "HTTP/1.1 200 OK"
 
         assert get("GET", "/server-status")[0] == "HTTP/1.1 403 Forbidden"
         assert get("GET", "/../../etc/passwd")[0] == "HTTP/1.1 400 Bad Request"

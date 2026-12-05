@@ -4,9 +4,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from trapster.logger import JsonLogger
 from trapster.modules import dns as dns_module
 from trapster.modules.dns import DnsHoneypot
-from trapster.logger import JsonLogger
 
 from .base import BaseServerTest
 

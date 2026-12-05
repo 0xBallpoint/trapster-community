@@ -1,13 +1,11 @@
-from trapster.modules.http import HttpHandler, HttpHoneypot, HeaderCapitalizationMiddleware
-
-import asyncio
-from fastapi import Request
-from pathlib import Path
 import datetime
-from trapster.libs.tls import ensure_files, make_cert, past_date, snakeoil
+from pathlib import Path
 
 from cryptography import x509
 from cryptography.x509.oid import NameOID
+
+from trapster.libs.tls import ensure_files, make_cert, past_date, snakeoil
+from trapster.modules.http import HttpHandler, HttpHoneypot
 
 
 class HttpsHandler(HttpHandler):

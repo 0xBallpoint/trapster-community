@@ -1,8 +1,11 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot, UdpTransporter
-from trapster.libs import dns
+import asyncio
+import logging
+import struct
 
-import asyncio, logging, struct
-        
+from trapster.libs import dns
+from trapster.modules.base import BaseHoneypot, BaseProtocol, UdpTransporter
+
+
 class EchoClientProtocol(asyncio.DatagramProtocol):
     def __init__(self, message, on_con_lost):
         self.message = message
@@ -89,7 +92,7 @@ class DnsTcpProtocol(BaseProtocol):
         while len(self.buffer) >= 2:
             length = int.from_bytes(self.buffer[:2], "big")
             if len(self.buffer) < 2 + length:
-                return
+                return None
             message, self.buffer = self.buffer[2:2 + length], self.buffer[2 + length:]
             try:
                 decoded_packet = dns.decode_dns_message(message)
@@ -98,13 +101,14 @@ class DnsTcpProtocol(BaseProtocol):
             self.logger.log(self.protocol_name + "." + self.logger.QUERY, self.transport,
                             extra={"query": decoded_packet})
             self.queue.put_nowait(message)
+        return None
 
     async def answer_queries(self):
         """Forward the queries in order to the real resolver, over TCP too."""
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(self.config.get('target_dns', '127.0.0.1'), 53), 5)
-        except (OSError, asyncio.TimeoutError):
+        except (TimeoutError, OSError):
             self.transport.close()
             return
         try:
@@ -114,7 +118,7 @@ class DnsTcpProtocol(BaseProtocol):
                 length = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 5), "big")
                 answer = await asyncio.wait_for(reader.readexactly(length), 5)
                 self.transport.write(length.to_bytes(2, "big") + answer)
-        except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+        except (TimeoutError, OSError, asyncio.IncompleteReadError):
             self.transport.close()
         finally:
             writer.close()

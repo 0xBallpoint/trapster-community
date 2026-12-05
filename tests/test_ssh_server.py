@@ -1,8 +1,10 @@
-import pytest
 import asyncio
+
 import asyncssh
-from trapster.modules.ssh import SshHoneypot
+import pytest
+
 from trapster.logger import JsonLogger
+from trapster.modules.ssh import SshHoneypot
 
 from .base import BaseServerTest
 
@@ -10,7 +12,7 @@ from .base import BaseServerTest
 class SSHTest(BaseServerTest):
     async def connect_and_login(self, port, username="invalid_user", password="invalid_pass"):
         try:
-            async with asyncssh.connect(self.bindaddr, port, username=username, password=password, known_hosts=None) as conn:
+            async with asyncssh.connect(self.bindaddr, port, username=username, password=password, known_hosts=None):
                 # If login succeeds, it's a failure in the test
                 pytest.fail("Expected authentication to fail, but it succeeded")
         except asyncssh.PermissionDenied:
