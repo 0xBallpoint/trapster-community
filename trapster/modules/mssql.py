@@ -1,7 +1,7 @@
 import os
 import ssl
 
-from trapster.libs.ntlm import build_ntlm_type2, extract_ntlm, parse_ntlm_type3
+from trapster.libs.ntlm import build_ntlm_type2, extract_ntlm, netntlm_hash, parse_ntlm_type3
 from trapster.libs.tls import ensure_self_signed, server_context
 from trapster.modules.base import BaseHoneypot, BaseProtocol
 
@@ -235,7 +235,8 @@ class MssqlProtocol(BaseProtocol):
             if not ntlm:
                 raise ValueError("no NTLM message in SSPI packet")
             username, domain = parse_ntlm_type3(ntlm)
-            self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={"username": username, "domain": domain})
+            self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={
+                "username": username, "domain": domain, "password": netntlm_hash(ntlm, self.ntlm_challenge)})
 
             user = f"{domain}\\{username}" if domain else username
             auth_response = self.generate_login_error("Login failed for user '" + user + "'.", 18456)

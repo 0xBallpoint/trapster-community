@@ -6,7 +6,7 @@ from pyasn1.codec.ber import decoder
 from pyasn1.error import PyAsn1Error
 
 from trapster.libs import ldapasn1
-from trapster.libs.ntlm import build_ntlm_type2, extract_ntlm, parse_ntlm_type3, wrap_spnego
+from trapster.libs.ntlm import build_ntlm_type2, extract_ntlm, netntlm_hash, parse_ntlm_type3, wrap_spnego
 from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 
@@ -226,6 +226,12 @@ class LdapProtocol(BaseProtocol):
                 msg['diagnosticMessage'] = self._bind_diagnostic_message(username)
                 self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={'username': username, 'password': password})
 
+        elif authentication == 'sicilyPackageDiscovery':
+            # Microsoft Sicily: the packages the server offers, ";"-separated, in matchedDN
+            msg['resultCode'] = 0
+            msg['matchedDN'] = 'NTLM'
+            msg['diagnosticMessage'] = ''
+
         elif authentication == 'sicilyNegotiate':
             # Microsoft Sicily (NTLM) — Type 1: raw NTLM bytes, no SPNEGO wrapper.
             # Sicily Phase 1 uses resultCode=0 (success), unlike SASL which uses 14.
@@ -244,7 +250,7 @@ class LdapProtocol(BaseProtocol):
             ntlm_identity = f'{domain}\\{username}' if domain else username
             self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
                             extra={'username': ntlm_identity,
-                                   'password': ''})
+                                   'password': netntlm_hash(ntlm_type3, self._ntlm_challenge)})
             msg['resultCode'] = 49
             msg['matchedDN'] = ''
             msg['diagnosticMessage'] = self._bind_diagnostic_message(bind_name, ntlm_identity)
@@ -272,7 +278,7 @@ class LdapProtocol(BaseProtocol):
                 ntlm_identity = f'{domain}\\{username}' if domain else username
                 self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
                                 extra={'username': ntlm_identity,
-                                       'password': ''})
+                                       'password': netntlm_hash(ntlm, self._ntlm_challenge)})
                 msg['resultCode'] = 49
                 msg['matchedDN'] = ''
                 msg['diagnosticMessage'] = self._bind_diagnostic_message(bind_name, ntlm_identity)

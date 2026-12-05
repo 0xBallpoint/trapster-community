@@ -147,3 +147,27 @@ def parse_ntlm_type3(data):
         return username, domain
     except Exception:
         return '', ''
+
+
+def netntlm_hash(data, challenge):
+    """
+    The crackable hash of an NTLM Type 3 (Authenticate) message answering `challenge`,
+    in hashcat's format: NetNTLMv2 (mode 5600) or NetNTLMv1 (mode 5500).
+    Returns '' for an anonymous or unparsable message, or without a challenge.
+    """
+    if not challenge:
+        return ''
+    try:
+        lm_len, _, lm_off = struct.unpack_from('<HHI', data, 12)
+        nt_len, _, nt_off = struct.unpack_from('<HHI', data, 20)
+    except struct.error:
+        return ''
+    lm, nt = data[lm_off:lm_off + lm_len], data[nt_off:nt_off + nt_len]
+    username, domain = parse_ntlm_type3(data)
+    if not username or len(nt) != nt_len:
+        return ''
+    if nt_len > 24:
+        return f"{username}::{domain}:{challenge.hex()}:{nt[:16].hex()}:{nt[16:].hex()}"
+    if nt_len == 24:
+        return f"{username}::{domain}:{lm.hex()}:{nt.hex()}:{challenge.hex()}"
+    return ''

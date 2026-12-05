@@ -4,7 +4,7 @@ import struct
 
 from cryptography import x509
 
-from trapster.libs.ntlm import build_ntlm_type2
+from trapster.libs.ntlm import build_ntlm_type2, netntlm_hash, parse_ntlm_type3
 from trapster.libs.tls import StartTLS, ensure_self_signed, server_context
 from trapster.modules.base import BaseHoneypot, BaseProtocol
 
@@ -217,23 +217,9 @@ class RdpProtocol(StartTLS, BaseProtocol):
             if struct.unpack('<I', ntlm_data[8:12])[0] != 3:
                 return None
 
-            nt_len,  _, nt_off  = struct.unpack('<HHI', ntlm_data[20:28])
-            dom_len, _, dom_off = struct.unpack('<HHI', ntlm_data[28:36])
-            usr_len, _, usr_off = struct.unpack('<HHI', ntlm_data[36:44])
-
-            domain   = ntlm_data[dom_off:dom_off + dom_len].decode('utf-16-le', errors='ignore')
-            username = ntlm_data[usr_off:usr_off + usr_len].decode('utf-16-le', errors='ignore')
-            nt_resp  = ntlm_data[nt_off:nt_off + nt_len]
-
-            # NetNTLMv2 hash format (hashcat mode 5600)
-            ntlm_hash = None
-            if nt_len > 24:
-                ntlm_hash = (
-                    f"{username}::{domain}:{self.ntlm_challenge.hex()}"
-                    f":{nt_resp[:16].hex()}:{nt_resp[16:].hex()}"
-                )
-
-            return {'username': username, 'domain': domain, 'ntlm_hash': ntlm_hash}
+            username, domain = parse_ntlm_type3(ntlm_data)
+            return {'username': username, 'domain': domain,
+                    'ntlm_hash': netntlm_hash(ntlm_data, self.ntlm_challenge)}
         except Exception:
             return None
 
