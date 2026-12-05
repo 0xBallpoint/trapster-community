@@ -172,7 +172,8 @@ class PostgresProtocol(StartTLS, BaseProtocol):
 
     def on_sasl_final(self, data):
         client_final = data[5:].decode(errors="backslashreplace")
-        # crackable offline with the whole exchange (hashcat -m 28600)
+        # candidate passwords can be checked offline against the proof with the whole exchange (salt,
+        # iterations, messages), kept in details; hashcat -m 28600 wants the server's stored key instead
         self.password = client_final.rsplit("p=", 1)[-1]
         self.details = f"client-first={self.client_first} server-first={self.server_first} client-final={client_final}"
         self.auth_failed()
