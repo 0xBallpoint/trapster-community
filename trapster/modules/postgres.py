@@ -1,71 +1,203 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
+import base64
+import hashlib
+import logging
+import os
+import re
+import struct
 
-from struct import unpack
+from trapster.libs.tls import StartTLS, server_context, snakeoil
+from trapster.modules.base import BaseHoneypot, BaseProtocol
 
-class PostgresProtocol(BaseProtocol):
-    '''based on https://github.com/qeeqbox/honeypots/blob/main/honeypots/postgres_server.py'''
-    
-    def __init__(self, config=None):
-        self.config = config or {} 
+DEFAULT_VERSION = "16"
+
+# Captured from the official docker images. Per major version:
+#   (lowest protocol supported, highest 3.x minor, auth.c line of "password authentication failed",
+#    source file of the startup errors, line of "no user name", line of "unsupported frontend protocol")
+VERSIONS = {
+    "9.6": ("1.0", 0, 308, "postmaster.c", 2194, 2063),
+    "10":  ("2.0", 0, 329, "postmaster.c", 2230, 2099),
+    "11":  ("2.0", 0, 337, "postmaster.c", 2181, 2050),
+    "12":  ("2.0", 0, 330, "postmaster.c", 2270, 2120),
+    "13":  ("2.0", 0, 339, "postmaster.c", 2291, 2141),
+    "14":  ("3.0", 0, 343, "postmaster.c", 2294, 2165),
+    "15":  ("3.0", 0, 334, "postmaster.c", 2349, 2220),
+    "16":  ("3.0", 0, 331, "postmaster.c", 2294, 2169),
+    "17":  ("3.0", 0, 329, "backend_startup.c", 819, 698),
+    "18":  ("3.0", 2, 317, "backend_startup.c", 877, 756),
+}
+
+CANCEL_REQUEST = 80877102
+SSL_REQUEST = 80877103
+GSSENC_REQUEST = 80877104
+MAX_STARTUP_PACKET = 10000
+
+MD5, SCRAM, PASSWORD = "md5", "scram-sha-256", "password"
+
+
+def major_version(version):
+    """"16", "16.4", "9.6.24" -> "16", "16", "9.6"; None if not a captured version."""
+    match = re.match(r"(9\.6|\d+)", str(version or ""))
+    return match.group(1) if match and match.group(1) in VERSIONS else None
+
+
+def message(kind, payload):
+    return kind + struct.pack("!I", len(payload) + 4) + payload
+
+
+class PostgresProtocol(StartTLS, BaseProtocol):
+    '''based on https://www.postgresql.org/docs/current/protocol-flow.html'''
+
+    def __init__(self, config=None, tls=None, seed=b""):
+        self.config = config or {}
         self.protocol_name = "postgres"
+        self.tls = tls
+        self.seed = seed
+        self.version = major_version(self.config.get("version")) or DEFAULT_VERSION
+        (self.min_protocol, self.max_minor, self.auth_line,
+         self.startup_file, self.no_user_line, self.protocol_line) = VERSIONS[self.version]
+        # pg_hba.conf default of the version, unless the configuration sets one
+        self.auth = self.config.get("auth") or (SCRAM if int(self.version.split(".")[0]) >= 14 else MD5)
 
     def connection_made(self, transport):
         self.transport = transport
-        self._state = 1
-        self._variables = {}
+        self.state = "startup"
+        self.encrypted = False
+        self.username = ""
+        self.password = None
+        self.details = None
         self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
-        
-    def data_received(self, data):    
-        
+
+    def data_received(self, data):
         self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+        handler = getattr(self, "on_" + self.state, None)
+        if handler:
+            handler(data)
 
-        if self._state == 1:
-            if data == b'\x00\x00\x00\x08\x04\xd2\x16/': # SSLRequest
-                self._state = 2
-                self.transport.write(b'N')
+    # --- startup phase ---------------------------------------------------------
+
+    def on_startup(self, data):
+        if len(data) < 8:
+            return self.close()
+        length, code = struct.unpack("!II", data[:8])
+        if length < 8 or length > MAX_STARTUP_PACKET:
+            return self.close()  # "invalid length of startup packet", only logged by the server
+
+        if code == SSL_REQUEST and not self.encrypted:
+            if self.tls:
+                self.transport.write(b"S")
+                self.encrypted = True
+                self.start_tls(self.tls)
             else:
-                # error code for nmap scan
-                self.transport.write(b"E\x00\x00\x00\x8b\x53\x46\x41\x54\x41\x4c\x00\x56\x46\x41\x54\x41\x4c\x00\x43\x30\x41\x30\x30\x30\x00\x4d\x75\x6e\x73\x75\x70\x70\x6f\x72\x74\x65\x64\x20\x66\x72\x6f\x6e\x74\x65\x6e\x64\x20\x70\x72\x6f\x74\x6f\x63\x6f\x6c\x20\x36\x35\x33\x36\x33\x2e\x31\x39\x37\x37\x38\x3a\x20\x73\x65\x72\x76\x65\x72\x20\x73\x75\x70\x70\x6f\x72\x74\x73\x20\x33\x2e\x30\x20\x74\x6f\x20\x33\x2e\x30\x00\x46\x70\x6f\x73\x74\x6d\x61\x73\x74\x65\x72\x2e\x63\x00\x4c\x32\x31\x39\x35\x00\x52\x50\x72\x6f\x63\x65\x73\x73\x53\x74\x61\x72\x74\x75\x70\x50\x61\x63\x6b\x65\x74\x00\x00")
-                self.transport.close()
+                self.transport.write(b"N")
+            return None
+        if code == GSSENC_REQUEST and self.version not in ("9.6", "10", "11"):
+            # compiled with GSSAPI (docker and distribution packages): accepted, then
+            # the client's token fails without a keytab and the server closes
+            self.transport.write(b"G")
+            self.state = "gss"
+            return None
+        if code == CANCEL_REQUEST:
+            return self.close()
 
-        elif self._state == 2:
-            self.read_data_custom(data)        
-            self._state = 3
-            # from https://www.postgresql.org/docs/current/protocol-message-formats.html
-            self.transport.write(b'R\x00\x00\x00\x08\x00\x00\x00\x03') #AuthenticationCleartextPassword
-            
-        elif self._state == 3:
-            if data[0] == 112 and 'user' in self._variables:
-                self.read_password_custom(data)
-                username = self.check_bytes(self._variables['user'])
-                password = self.check_bytes(self._variables['password'])
-                
-                self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={"username": username, "password": password})
+        major, minor = code >> 16, code & 0xFFFF
+        if major != 3:
+            if major < int(self.min_protocol[0]) or major > 3:
+                return self.fatal("0A000", f"unsupported frontend protocol {major}.{minor}: server supports "
+                                  f"{self.min_protocol} to 3.{self.max_minor}",
+                                  self.startup_file, self.protocol_line, "ProcessStartupPacket")
+            return self.close()
 
-                # based on https://www.postgresql.org/docs/current/protocol-message-formats.html
-                # ErrorResponse
-                message = b'Mpassword authentication failed for user "' + username.encode() + b'"\x00'
-                length = ( 4 + 21 + len(message) + 27 ).to_bytes(4, byteorder='big')
-                self.transport.write(b'E' + length + b'SFATAL\x00' + b'VFATAL\x00' +b'C28P01\x00' + message + b'\x46\x61\x75\x74\x68\x2e\x63\x00\x4c\x33\x32\x36\x00\x52\x61\x75\x74\x68\x5f\x66\x61\x69\x6c\x65\x64\x00\x00')
-                self.transport.close()
-            else:
-                self.transport.close()
+        params = data[8:length].split(b"\x00")
+        params = dict(zip(params[0::2], params[1::2], strict=False))
+        self.startup = {k.decode(errors="backslashreplace"): v.decode(errors="backslashreplace") for k, v in params.items() if k}
+        self.username = self.startup.get("user", "")
+        if not self.username:
+            return self.fatal("28000", "no PostgreSQL user name specified in startup packet",
+                              self.startup_file, self.no_user_line, "ProcessStartupPacket")
 
-    def check_bytes(self, string):
-        if isinstance(string, bytes):
-            return string.decode()
-        else:
-            return str(string)
+        out = b""
+        unknown_options = [k.encode() for k in self.startup if k.startswith("_pq_.")]
+        if minor > self.max_minor or unknown_options:
+            # NegotiateProtocolVersion: newest minor supported, then the options it ignores
+            out += message(b"v", struct.pack("!II", (3 << 16) | min(minor, self.max_minor), len(unknown_options))
+                           + b"".join(o + b"\x00" for o in unknown_options))
+        out += self.auth_request()
+        self.transport.write(out)
+        return None
 
-    def read_data_custom(self, data):
-        _data = data.decode('utf-8')
-        length = unpack('!I', data[0:4])
-        encoded_list = (_data[8:-1].split('\x00'))
-        self._variables = dict(zip(*([iter(encoded_list)] * 2)))
+    def on_gss(self, data):
+        self.close()
 
-    def read_password_custom(self, data):
-        data = data.decode('utf-8')
-        self._variables['password'] = data[5:].split('\x00')[0]
+    # --- authentication --------------------------------------------------------
+
+    def auth_request(self):
+        if self.auth == MD5:
+            self.salt = os.urandom(4)
+            self.state = "password"
+            return message(b"R", struct.pack("!I", 5) + self.salt)
+        if self.auth == SCRAM:
+            self.state = "sasl_initial"
+            return message(b"R", struct.pack("!I", 10) + b"SCRAM-SHA-256\x00\x00")
+        self.state = "password"
+        return message(b"R", struct.pack("!I", 3))  # AuthenticationCleartextPassword
+
+    def on_password(self, data):
+        if data[:1] != b"p":
+            return self.close()
+        self.password = data[5:].split(b"\x00")[0].decode(errors="backslashreplace")
+        if self.auth == MD5:
+            # crackable offline with the user name and the salt (hashcat -m 11100)
+            self.details = f"salt={self.salt.hex()}"
+        self.auth_failed()
+        return None
+
+    def on_sasl_initial(self, data):
+        try:
+            if data[:1] != b"p":
+                raise ValueError
+            _, rest = data[5:].split(b"\x00", 1)
+            client_first = rest[4:4 + struct.unpack("!i", rest[:4])[0]].decode()
+            client_nonce = client_first.split("r=", 1)[1].split(",")[0]
+        except (ValueError, IndexError, struct.error, UnicodeDecodeError):
+            return self.close()
+        # Like a stored SCRAM secret (and the server's mock for unknown users), the salt
+        # is stable for a user name; the server nonce is 18 random bytes
+        salt = hashlib.sha256(self.seed + self.username.encode()).digest()[:16]
+        self.server_first = (f"r={client_nonce}{base64.b64encode(os.urandom(18)).decode()},"
+                             f"s={base64.b64encode(salt).decode()},i=4096")
+        self.client_first = client_first
+        self.state = "sasl_final"
+        self.transport.write(message(b"R", struct.pack("!I", 11) + self.server_first.encode()))
+        return None
+
+    def on_sasl_final(self, data):
+        client_final = data[5:].decode(errors="backslashreplace")
+        # candidate passwords can be checked offline against the proof with the whole exchange (salt,
+        # iterations, messages), kept in details; hashcat -m 28600 wants the server's stored key instead
+        self.password = client_final.rsplit("p=", 1)[-1]
+        self.details = f"client-first={self.client_first} server-first={self.server_first} client-final={client_final}"
+        self.auth_failed()
+
+    def auth_failed(self):
+        extra = {"username": self.username, "password": self.password}
+        if self.details:
+            extra["details"] = self.details
+        self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra=extra)
+        self.fatal("28P01", f'password authentication failed for user "{self.username}"',
+                   "auth.c", self.auth_line, "auth_failed")
+
+    # --- replies -----------------------------------------------------------------
+
+    def fatal(self, code, text, file, line, routine):
+        '''ErrorResponse with the fields of the real server, then close'''
+        fields = [b"SFATAL", b"VFATAL", b"C" + code.encode(), b"M" + text.encode(),
+                  b"F" + file.encode(), b"L" + str(line).encode(), b"R" + routine.encode()]
+        self.transport.write(message(b"E", b"\x00".join(fields) + b"\x00\x00"))
+        self.close()
+
+    def close(self):
+        self.state = "closed"
+        self.transport.close()
 
 
 class PostgresHoneypot(BaseHoneypot):
@@ -73,6 +205,17 @@ class PostgresHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr='0.0.0.0'):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: PostgresProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
+        if config.get("version") and not major_version(config["version"]):
+            logging.warning(f"postgres: unsupported version {config['version']!r}, using {DEFAULT_VERSION}")
+        if config.get("auth") not in (None, MD5, SCRAM, PASSWORD):
+            logging.warning(f"postgres: unknown auth {config['auth']!r}, using the version's default")
+            config["auth"] = None
+
+        tls = None
+        if config.get("ssl", True):
+            # ssl = on with the host's snakeoil certificate, as Debian/Ubuntu packages do
+            paths = snakeoil(config)
+            tls = server_context(paths[1], paths[0]) if paths else None
+        seed = os.urandom(16)
+
+        self.handler = self.factory(PostgresProtocol, config=config, tls=tls, seed=seed)

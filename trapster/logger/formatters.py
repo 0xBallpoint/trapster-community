@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
 import ipaddress
+from datetime import UTC, datetime
 
 
 class DefaultFormatter:
@@ -63,7 +63,7 @@ class EcsFormatter:
     @staticmethod
     def _to_utc_iso(timestamp):
         if not timestamp:
-            return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
         if isinstance(timestamp, datetime):
             dt = timestamp
@@ -73,18 +73,18 @@ class EcsFormatter:
                 try:
                     dt = datetime.strptime(timestamp, fmt)
                     break
-                except Exception:
+                except (TypeError, ValueError):
                     continue
 
             if dt is None:
-                return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
         try:
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+                dt = dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
         except Exception:
-            return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
     @staticmethod
     def _infer_network_type(*ips):
@@ -106,9 +106,10 @@ class EcsFormatter:
         transport = self.PROTOCOL_TRANSPORT_MAP.get(protocol, None)
         extra = event.get("extra", {})
         username = extra.get("username")
+        domain = extra.get("domain")
         password = extra.get("password")
         protocol_extra = {
-            key: value for key, value in extra.items() if key not in {"username", "password"}
+            key: value for key, value in extra.items() if key not in {"username", "domain", "password"}
         }
 
         event_type = ["info"]
@@ -133,6 +134,7 @@ class EcsFormatter:
             "raw": event.get("data"),
             "login": {
                 "username": username,
+                "domain": domain,
                 "password": password,
             },
             protocol_key: protocol_extra,
@@ -170,7 +172,7 @@ class EcsFormatter:
             "source": {
                 "ip": event.get("src_ip"),
                 "port": event.get("src_port"),
-                "user": {"name": username},
+                "user": {"name": username, "domain": domain},
             },
             "destination": {
                 "ip": event.get("dst_ip"),
@@ -184,7 +186,7 @@ class EcsFormatter:
                 ),
                 "user": list(dict.fromkeys(user for user in [username] if user is not None)),
             },
-            "user": {"name": username},
+            "user": {"name": username, "domain": domain},
             "trapster": trapster_payload,
         }
 

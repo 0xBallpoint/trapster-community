@@ -1,6 +1,9 @@
-from .base import BaseProtocol, BaseHoneypot
 import asyncio
-import os, base64, random
+import base64
+import os
+import random
+
+from .base import BaseHoneypot, BaseProtocol
 
 
 class RsyncProtocol(BaseProtocol):
@@ -62,10 +65,10 @@ class RsyncProtocol(BaseProtocol):
                 return
 
             # Handle authentication response
-            elif self.expected_auth:
+            if self.expected_auth:
                 auth_data = data.decode().strip().split(" ", 1)
                 if len(auth_data) != 2:
-                    self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={"username": auth_data})
+                    self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={"username": " ".join(auth_data), "password": ""})
                     self.transport.write(f"@ERROR: auth failed on module {self.requested_module}\n".encode())
                     return
 
@@ -77,9 +80,8 @@ class RsyncProtocol(BaseProtocol):
                 self.expected_auth = False  # Reset authentication state
                 return
 
-            else:
-                self.logger.log(self.protocol_name + "." + self.logger.QUERY, self.transport, extra={"module": module})
-                self.transport.write(f"@ERROR: unknown module '{module}'\n".encode())
+            self.logger.log(self.protocol_name + "." + self.logger.QUERY, self.transport, extra={"module": module})
+            self.transport.write(f"@ERROR: unknown module '{module}'\n".encode())
 
     def generate_challenge(self):
         """Generate a base64 random challenge string (16 bytes)."""
@@ -92,6 +94,4 @@ class RsyncHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: RsyncProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
+        self.handler = self.factory(RsyncProtocol, config=config)

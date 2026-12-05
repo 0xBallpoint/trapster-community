@@ -1,9 +1,11 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot, UdpTransporter
-
 import asyncio
 import logging
+
 from scapy.all import SNMP
 from scapy.error import Scapy_Exception
+
+from trapster.modules.base import BaseHoneypot, BaseProtocol, UdpTransporter
+
 
 class SnmpUdpProtocol(BaseProtocol):
     '''
@@ -56,18 +58,14 @@ class SnmpHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: SnmpUdpProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
-
-        self.handler_udp = SnmpUdpProtocol
+        self.handler_udp = self.factory(SnmpUdpProtocol, config=config)
 
     async def _start_server(self):
         loop = asyncio.get_running_loop()
 
         try:
             # Create UDP server
-            transport, protocol = await loop.create_datagram_endpoint(lambda: self.handler_udp(), 
+            transport, protocol = await loop.create_datagram_endpoint(self.handler_udp,
                                         local_addr=(self.bindaddr, self.port))
         except asyncio.CancelledError:
             raise

@@ -1,11 +1,23 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
+import asyncio
+import datetime
+import functools
+import ipaddress
+import json
+import logging
+import os
+import random
+import re
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa, ed25519
-from cryptography.hazmat.primitives.asymmetric import ec
+import asyncssh
+from asyncssh.compression import get_compression_algs
+from asyncssh.encryption import get_encryption_algs
+from asyncssh.kex import get_kex_algs
+from asyncssh.mac import get_mac_algs
 from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
-import asyncio, asyncssh, os, datetime, logging, random, ipaddress
+from trapster.modules.base import BaseHoneypot, BaseProtocol, pam_fail_delay
 
 # Optional AI import - gracefully handle when AI dependencies aren't installed
 try:
@@ -16,6 +28,52 @@ except ImportError:
     AI_AVAILABLE = False
 
 logging.getLogger('asyncssh').setLevel(logging.WARNING)
+
+DEFAULT_VERSION = 'SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u10'
+
+# Algorithms sshd sends in its KEXINIT, by OpenSSH release (generated from the OpenSSH sources
+# by scripts/openssh_algorithms.py), adjusted for distribution builds as captured from real servers.
+# Its "rhel" part is captured, not generated: RHEL family (banner without "pN"), where crypto-policies
+# DEFAULT replaces the upstream lists. Captured from rockylinux:8 (OpenSSH_8.0) and rockylinux:9
+# (OpenSSH_9.9; RHEL 9 shipped 8.7 then 9.9). Other vendors also drop "pN" (VMware ESXi: "OpenSSH_8.8"),
+# so only these releases are taken as RHEL.
+with open(os.path.join(os.path.dirname(__file__), "resources", "openssh_algorithms.json")) as f:
+    OPENSSH_RELEASES = json.load(f)
+EXTRA_KEX = ("ext-info-s", "kex-strict-s-v00@openssh.com")
+
+
+def openssh_algorithms(version):
+    """
+    KEXINIT lists of the OpenSSH server announced by `version` ("SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.13"),
+    or None for another server. A release without its own entry uses the closest earlier one.
+    """
+    match = re.search(r"OpenSSH_(\d+)\.(\d+)(p\d+)?", version)
+    if not match:
+        return None
+    number = (int(match.group(1)), int(match.group(2)))
+    rhel = OPENSSH_RELEASES["rhel"]
+    if not match.group(3) and f"{number[0]}.{number[1]}" in rhel["releases"]:
+        profile = rhel["profiles"][rhel["releases"][f"{number[0]}.{number[1]}"]]
+        return {name: list(algs) for name, algs in profile.items()}
+    releases = sorted((tuple(map(int, r.split("."))), index) for r, index in OPENSSH_RELEASES["releases"].items())
+    index = next((i for r, i in reversed(releases) if r <= number), releases[0][1])
+    algs = {name: list(values) for name, values in OPENSSH_RELEASES["profiles"][index].items()}
+    distro = version[match.end():]
+    if (distro.startswith(" Debian-") or (distro.startswith(" Ubuntu-") and number >= (8, 2))) and number < (9, 6):
+        # security updates backport strict KEX (Terrapin), captured on Debian 11 and 12, Ubuntu 20.04
+        # and 22.04; Ubuntu 18.04 (7.6p1) only got it in paid ESM packages (captured without it)
+        algs["kex"].append("kex-strict-s-v00@openssh.com")
+    if distro.startswith(" Debian-") and "sntrup761x25519-sha512@openssh.com" in algs["kex"] \
+            and "sntrup761x25519-sha512" not in algs["kex"]:
+        # Debian 12 also announces the standard name of sntrup761 (captured, deb12u10)
+        algs["kex"].insert(algs["kex"].index("sntrup761x25519-sha512@openssh.com"), "sntrup761x25519-sha512")
+    return algs
+
+
+MAX_AUTH_TRIES = 6     # sshd default
+PAM_FAIL_DELAY = 2.0   # pam_unix on Debian, randomized by PAM by up to +/- 50%
+KEY_FAIL_DELAY = 0.01  # a rejected public key is answered almost at once
+
 
 def _random_private_ip():
     """Return a random RFC-1918 address."""
@@ -31,10 +89,28 @@ def _random_public_ip():
         if not ip.is_private and not ip.is_loopback and not ip.is_multicast:
             return str(ip)
 
-async def handle_client(process: asyncssh.SSHServerProcess) -> None:
+def ctime(t):
+    """sshd's "Last login" date (ctime): day of month padded with a space"""
+    return f"{t:%a %b} {t.day:2d} {t:%H:%M:%S %Y}"
+
+
+def debian_welcome(hostname, last_dt, last_ip):
+    # update-motd.d/10-uname (uname -snrvm, current Debian 12 kernel), base-files' /etc/motd,
+    # then sshd's last login line
+    return f'''Linux {hostname} 6.1.0-57-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.192-3 (2026-11-26) x86_64
+
+The programs included with the Debian GNU/Linux system are free software;
+the exact distribution terms for each program are described in the
+individual files in /usr/share/doc/*/copyright.
+
+Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY, to the extent
+permitted by applicable law.
+Last login: {ctime(last_dt)} from {last_ip}
+'''
+
+
+def ubuntu_welcome(last_dt, last_ip):
     now      = datetime.datetime.now(datetime.UTC)
-    # Last login: random time between 1 hour and 14 days ago
-    last_dt  = now - datetime.timedelta(seconds=random.randint(3600, 3600 * 24 * 14))
     updates  = random.randint(0, 8)
     sec_upd  = random.randint(0, updates)
     load     = round(random.uniform(0.05, 2.5), 2)
@@ -42,9 +118,7 @@ async def handle_client(process: asyncssh.SSHServerProcess) -> None:
     swap     = random.randint(0, 15)
     procs    = random.randint(110, 280)
     iface_ip = _random_private_ip()
-    last_ip  = _random_public_ip()
-
-    welcome_message = f'''Welcome to Ubuntu 22.04.4 LTS (GNU/Linux 6.5.0-28-generic x86_64)
+    return f'''Welcome to Ubuntu 22.04.4 LTS (GNU/Linux 6.5.0-28-generic x86_64)
 
  * Documentation:  https://help.ubuntu.com
  * Management:     https://landscape.canonical.com
@@ -61,16 +135,26 @@ async def handle_client(process: asyncssh.SSHServerProcess) -> None:
 {sec_upd} of these updates are security updates.
 
 
-Last login: {last_dt.strftime('%a %b %d %H:%M:%S %Y')} from {last_ip}
+Last login: {ctime(last_dt)} from {last_ip}
 '''
-    process.stdout.write(welcome_message)
+
+
+async def handle_client(process: asyncssh.SSHServerProcess, config=None) -> None:
+    config = config or {}
+    server_name = config.get('hostname') or "ns" + str(random.randint(100000, 999999))
+    # Last login: random time between 1 hour and 14 days ago
+    last_dt = datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=random.randint(3600, 3600 * 24 * 14))
+    last_ip = _random_public_ip()
+    if "Ubuntu" in config.get('version', DEFAULT_VERSION):
+        process.stdout.write(ubuntu_welcome(last_dt, last_ip))
+    else:
+        process.stdout.write(debian_welcome(server_name, last_dt, last_ip))
 
     # some variables
     username = process.get_extra_info('username')
     peer_addr = process.get_extra_info('peername')[0]
     session_id = "ssh:" + peer_addr + ":" + username
     current_directory = "~"
-    server_name = "ns" + str(random.randint(100000, 999999))
 
 
     # Initialize AI agent if available
@@ -126,7 +210,7 @@ Last login: {last_dt.strftime('%a %b %d %H:%M:%S %Y')} from {last_ip}
             process.close()
             return
         except asyncssh.misc.TerminalSizeChanged:
-            process.stdout.write(f'\r')
+            process.stdout.write('\r')
             continue
 
         except Exception as e:
@@ -138,23 +222,37 @@ class SshProtocol(asyncssh.SSHServer, BaseProtocol):
     def __init__(self, config=None):
         self.protocol_name = "ssh"
         self.config = config or {}
-        self.config.setdefault('version', 'SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u7')
+        self.config.setdefault('version', DEFAULT_VERSION)
         self.config.setdefault('banner', '')
         self.config.setdefault('users', {})
 
     def connection_made(self, transport: asyncssh.SSHServerConnection) -> None:
         self.transport = transport
         self.transport._send_version = self.send_version
+        algs = openssh_algorithms(self.config['version'])
+        if algs:
+            # host key algorithms in OpenSSH's order
+            available = self.transport._server_host_key_algs
+            self.transport._server_host_key_algs = [
+                alg.encode() for alg in algs["hostkey"] if alg.encode() in available]
+            extra = [alg.encode() for alg in algs["kex"] if alg in EXTRA_KEX]
+            self.transport._get_extra_kex_algs = lambda: extra
         self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
 
     def begin_auth(self, username: str) -> bool:
-        # If the user's password is the empty string, no auth is required
-        # return self.config.get('users').get(username) != ''
+        self.failures = 0
         auth_banner = self.config.get('banner', None)
         if auth_banner:
-            self.transport.send_auth_banner(auth_banner.encode() + '\r\n')
-    
+            self.transport.send_auth_banner(auth_banner + '\r\n')
         return True
+
+    async def failed(self, delay):
+        """Fail like sshd: wait, disconnect after MaxAuthTries failures."""
+        await asyncio.sleep(delay)
+        self.failures += 1
+        if self.failures >= MAX_AUTH_TRIES:
+            self.transport.disconnect(asyncssh.DISC_PROTOCOL_ERROR, "Too many authentication failures")
+        return False
 
     def password_auth_supported(self) -> bool:
         return True
@@ -163,8 +261,9 @@ class SshProtocol(asyncssh.SSHServer, BaseProtocol):
         self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={"username":username, "password":password})
         # Get the expected password for the username from the users dict
         expected_password = self.config.get('users', {}).get(username)
-        # Compare the provided password with the expected password
-        return password == expected_password
+        if expected_password is not None and password == expected_password:
+            return True
+        return await self.failed(pam_fail_delay(PAM_FAIL_DELAY))
 
     def public_key_auth_supported(self) -> bool:
         return True
@@ -176,11 +275,12 @@ class SshProtocol(asyncssh.SSHServer, BaseProtocol):
         
         self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={
             "username":username, 
-            "key_type":key_type, 
+            "password": "",
+            "key_type":key_type,
             "key_data":key_data,
             "fingerprint": fingerprint
         })
-        return False
+        return await self.failed(KEY_FAIL_DELAY)
 
     def kbdint_auth_supported(self) -> bool:
         return False
@@ -188,7 +288,7 @@ class SshProtocol(asyncssh.SSHServer, BaseProtocol):
     # from https://asyncssh.readthedocs.io/en/latest/_modules/asyncssh/connection.html
     def send_version(self) -> None:
         """Start the SSH handshake"""
-        version = self.config.get('version', 'SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u7').encode()
+        version = self.config.get('version', DEFAULT_VERSION).encode()
     
         if self.transport.is_client():
             self.transport._client_version = version
@@ -205,9 +305,7 @@ class SshHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: SshProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
+        self.handler = self.factory(SshProtocol, config=config)
 
         self.generate_keys()
 
@@ -222,7 +320,8 @@ class SshHoneypot(BaseHoneypot):
             
             self.server = await asyncssh.create_server(self.handler, self.bindaddr, self.port,
                                  server_host_keys=host_keys,
-                                 process_factory=handle_client
+                                 process_factory=functools.partial(handle_client, config=self.config),
+                                 **self.algorithm_options(),
                                  )
             await self.server.serve_forever()
         except asyncio.CancelledError:
@@ -233,6 +332,24 @@ class SshHoneypot(BaseHoneypot):
         except Exception as e:
             logging.error(e)
             return False
+
+    def algorithm_options(self):
+        """
+        Algorithms of the announced OpenSSH release, among those asyncssh implements.
+        """
+        algs = openssh_algorithms(self.config.get('version') or DEFAULT_VERSION)
+        if not algs:
+            return {}
+        supported = {"kex": get_kex_algs(), "enc": get_encryption_algs(), "mac": get_mac_algs(),
+                     "comp": get_compression_algs()}
+        options = {}
+        for name, option in (("kex", "kex_algs"), ("enc", "encryption_algs"), ("mac", "mac_algs"),
+                             ("comp", "compression_algs")):
+            options[option] = [a for a in algs[name] if a.encode() in supported[name] and a not in EXTRA_KEX]
+            missing = [a for a in algs[name] if a.encode() not in supported[name] and a not in EXTRA_KEX]
+            if missing:
+                logging.debug(f"ssh: not offering {', '.join(missing)} (not supported by asyncssh)")
+        return options
 
     def generate_keys(self):
         """Generate multiple host key types: RSA, ECDSA, and ED25519"""

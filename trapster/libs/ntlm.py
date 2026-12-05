@@ -1,14 +1,13 @@
 """
-Helpers for building and parsing NTLM messages over LDAP (Sicily and SASL/SPNEGO).
+Helpers for building and parsing NTLM messages (LDAP Sicily and SASL/SPNEGO, TDS SSPI, CredSSP).
 
 References:
   [MS-NLMP] NT LAN Manager (NTLM) Authentication Protocol
   [MS-SPNG] Simple and Protected GSS-API Negotiation Mechanism (SPNEGO)
 """
 
-import os
 import struct
-
+import time
 
 # ---------------------------------------------------------------------------
 # DER length encoding (used by SPNEGO wrapper)
@@ -18,10 +17,9 @@ def der_len(n):
     """Encode an integer as a DER length field."""
     if n < 0x80:
         return bytes([n])
-    elif n < 0x100:
+    if n < 0x100:
         return bytes([0x81, n])
-    else:
-        return bytes([0x82, n >> 8, n & 0xff])
+    return bytes([0x82, n >> 8, n & 0xff])
 
 
 # ---------------------------------------------------------------------------
@@ -34,58 +32,79 @@ def extract_ntlm(data):
     return data[pos:] if pos >= 0 else None
 
 
-def build_ntlm_type2(challenge, hostname, fqdn, dc_parts):
+# Flags a Windows server always sets in its CHALLENGE, and those it only echoes when the
+# client's NEGOTIATE asks for them (captured from Windows Server 2022: RDP and SQL Server)
+_ALWAYS = (0x00000001 |   # UNICODE
+           0x00000004 |   # REQUEST_TARGET
+           0x00000200 |   # NTLM
+           0x00800000 |   # TARGET_INFO
+           0x02000000)    # VERSION
+_ECHOED = (0x00000010 |   # SIGN
+           0x00000020 |   # SEAL
+           0x00008000 |   # ALWAYS_SIGN
+           0x00080000 |   # EXTENDED_SESSIONSECURITY
+           0x20000000 |   # 128
+           0x40000000 |   # KEY_EXCH
+           0x80000000)    # 56
+_TARGET_TYPE_DOMAIN = 0x00010000
+_TARGET_TYPE_SERVER = 0x00020000
+# NEGOTIATE flags of a current Windows client, when the client's own can't be read
+_DEFAULT_CLIENT_FLAGS = 0xE2088297
+
+
+def build_ntlm_type2(challenge, hostname, domain, os_version, negotiate=None):
     """
-    Build a minimal NTLM Type 2 (Challenge) message.
+    NTLM CHALLENGE as a Windows server sends it.
 
-    Layout (no Version field):
-      0-7   Signature  "NTLMSSP\\0"
-      8-11  MessageType  2
-      12-19 TargetNameFields  (len, maxLen, offset)
-      20-23 NegotiateFlags
-      24-31 ServerChallenge  (8 bytes)
-      32-39 Reserved  (8 zero bytes)
-      40-47 TargetInfoFields  (len, maxLen, offset)
-      48+   Payload  (TargetName, then TargetInfo AV pairs)
+    `domain`: DNS domain when the host is domain-joined ("corp.local"); anything without
+    a dot means a workgroup, where Windows puts the computer name in every domain field.
+    `os_version`: (major, minor, build) of the Windows version announced in the Version field.
+    `negotiate`: the client's NEGOTIATE message, whose flags are partly echoed.
+
+    Layout: header with Version (56 bytes), TargetName, then the AV pairs in Windows' order:
+    NbDomain, NbComputer, DnsDomain, DnsComputer, DnsTree (domain only), Timestamp, EOL.
     """
-    def av(av_id, value_bytes):
-        return struct.pack('<HH', av_id, len(value_bytes)) + value_bytes
+    def av(av_id, value):
+        return struct.pack('<HH', av_id, len(value)) + value
 
-    nb_domain  = dc_parts[0].upper().encode('utf-16-le')          # e.g. b"CORP"
-    nb_host    = hostname.upper().encode('utf-16-le')              # e.g. b"DC01"
-    dns_domain = fqdn.encode('utf-16-le')                          # e.g. b"corp.local"
-    dns_host   = f"{hostname}.{fqdn}".encode('utf-16-le')          # e.g. b"DC01.corp.local"
+    def utf16(text):
+        return text.encode('utf-16-le')
 
+    joined = bool(domain) and '.' in domain
+    if joined:
+        nb_domain, dns_domain, dns_host = domain.split('.')[0].upper(), domain, f"{hostname}.{domain}"
+    else:
+        nb_domain, dns_domain, dns_host = hostname.upper(), hostname, hostname
+
+    filetime = time.time_ns() // 100 + 116444736000000000  # 100 ns since 1601-01-01
     target_info = (
-        av(1, nb_host)   +           # MsvAvNbComputerName
-        av(2, nb_domain) +           # MsvAvNbDomainName
-        av(3, dns_host)  +           # MsvAvDnsComputerName  (NTLMSSP_AV_DNS_HOSTNAME)
-        av(4, dns_domain) +          # MsvAvDnsDomainName
-        struct.pack('<HH', 0, 0)     # MsvAvEOL
+        av(2, utf16(nb_domain))
+        + av(1, utf16(hostname.upper()))
+        + av(4, utf16(dns_domain))
+        + av(3, utf16(dns_host))
+        + (av(5, utf16(dns_domain)) if joined else b'')
+        + av(7, struct.pack('<Q', filetime))
+        + struct.pack('<HH', 0, 0)
     )
+    target = utf16(nb_domain)
 
-    target = nb_domain  # TargetName = NetBIOS domain name
-    flags = struct.pack('<I',
-        0x00000001 |   # NTLMSSP_NEGOTIATE_UNICODE
-        0x00000200 |   # NTLMSSP_NEGOTIATE_NTLM
-        0x00008000 |   # NTLMSSP_NEGOTIATE_ALWAYS_SIGN
-        0x00010000 |   # NTLMSSP_TARGET_TYPE_DOMAIN
-        0x00800000 |   # NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY
-        0x20000000 |   # NTLMSSP_NEGOTIATE_128
-        0x80000000     # NTLMSSP_NEGOTIATE_56
-    )
+    client_flags = _DEFAULT_CLIENT_FLAGS
+    if negotiate and len(negotiate) >= 16 and negotiate[8:12] == b'\x01\x00\x00\x00':
+        client_flags = struct.unpack_from('<I', negotiate, 12)[0]
+    flags = _ALWAYS | (client_flags & _ECHOED) | (_TARGET_TYPE_DOMAIN if joined else _TARGET_TYPE_SERVER)
 
-    target_offset = 48              # fixed header size without Version field
-    info_offset   = 48 + len(target)
+    major, minor, build = os_version
+    version = struct.pack('<BBH3xB', major, minor, build, 0x0F)  # NTLMSSP_REVISION_W2K3
 
     return (
         b'NTLMSSP\x00'
-        b'\x02\x00\x00\x00'
-        + struct.pack('<HHI', len(target), len(target), target_offset)
-        + flags
+        + struct.pack('<I', 2)
+        + struct.pack('<HHI', len(target), len(target), 56)
+        + struct.pack('<I', flags)
         + challenge
         + b'\x00' * 8
-        + struct.pack('<HHI', len(target_info), len(target_info), info_offset)
+        + struct.pack('<HHI', len(target_info), len(target_info), 56 + len(target))
+        + version
         + target
         + target_info
     )
@@ -128,3 +147,27 @@ def parse_ntlm_type3(data):
         return username, domain
     except Exception:
         return '', ''
+
+
+def netntlm_hash(data, challenge):
+    """
+    The crackable hash of an NTLM Type 3 (Authenticate) message answering `challenge`,
+    in hashcat's format: NetNTLMv2 (mode 5600) or NetNTLMv1 (mode 5500).
+    Returns '' for an anonymous or unparsable message, or without a challenge.
+    """
+    if not challenge:
+        return ''
+    try:
+        lm_len, _, lm_off = struct.unpack_from('<HHI', data, 12)
+        nt_len, _, nt_off = struct.unpack_from('<HHI', data, 20)
+    except struct.error:
+        return ''
+    lm, nt = data[lm_off:lm_off + lm_len], data[nt_off:nt_off + nt_len]
+    username, domain = parse_ntlm_type3(data)
+    if not username or len(nt) != nt_len:
+        return ''
+    if nt_len > 24:
+        return f"{username}::{domain}:{challenge.hex()}:{nt[:16].hex()}:{nt[16:].hex()}"
+    if nt_len == 24:
+        return f"{username}::{domain}:{lm.hex()}:{nt.hex()}:{challenge.hex()}"
+    return ''

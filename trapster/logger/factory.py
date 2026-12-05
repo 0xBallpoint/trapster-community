@@ -9,6 +9,14 @@ from .redis import RedisLogger
 
 
 def set_logger(config):
+    logger = _build_logger(config)
+    if logger is not None:
+        # sources whose events are dropped (exact IP addresses)
+        logger.whitelist_ips = list(config.get("whitelist_ips") or [])
+    return logger
+
+
+def _build_logger(config):
     node_id = config.get("id")
     try:
         logger_cfg = config.get("logger", {})
@@ -23,7 +31,7 @@ def set_logger(config):
                 "EcsLogger": EcsLogger,
             }
 
-            logger_class = allowed_loggers.get(logger_name, None)
+            logger_class = allowed_loggers.get(logger_name)
             kwargs = logger_cfg.get("kwargs", {})
             if logger_class is None:
                 raise ValueError(f"Unsupported logger type: {logger_name}")
@@ -32,7 +40,7 @@ def set_logger(config):
                 logger = logger_class(node_id, **kwargs)
             except Exception as e:
                 logging.error(f"[-] Invalid logger: {e}")
-                return
+                return None
         elif logger_cfg.get("output"):
             kwargs = logger_cfg.get("kwargs", {})
             output_kwargs = kwargs.get("output_kwargs")

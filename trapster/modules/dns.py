@@ -1,8 +1,11 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot, UdpTransporter
-from trapster.libs import dns
+import asyncio
+import logging
+import struct
 
-import asyncio, logging
-        
+from trapster.libs import dns
+from trapster.modules.base import BaseHoneypot, BaseProtocol, UdpTransporter
+
+
 class EchoClientProtocol(asyncio.DatagramProtocol):
     def __init__(self, message, on_con_lost):
         self.message = message
@@ -39,7 +42,7 @@ class DnsUdpProtocol(BaseProtocol):
         # decode dns packet to json
         try:
             decoded_packet = dns.decode_dns_message(data)    
-        except (ValueError, IndexError):
+        except (ValueError, IndexError, struct.error):
             return
 
         # proxy packet to legit dns server
@@ -69,13 +72,62 @@ class DnsUdpProtocol(BaseProtocol):
 
 
 class DnsTcpProtocol(BaseProtocol):
-    """
-    For now it indicates that DNS is enable to attackers scanning only TCP
-    """
-    #TODO
+    """DNS over TCP: each message is preceded by its 2-byte length (RFC 1035 4.2.2)."""
 
-    def __init__(self):
-        self.protocol_name = "dns"  
+    def __init__(self, config=None):
+        self.protocol_name = "dns"
+        self.config = config or {}
+        self.config.setdefault('target_dns', "127.0.0.1")
+        self.buffer = b""
+        self.queue = asyncio.Queue()
+        self.task = None
+
+    def connection_made(self, transport) -> None:
+        self.transport = transport
+        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+        self.task = asyncio.get_running_loop().create_task(self.answer_queries())
+
+    def data_received(self, data):
+        self.buffer += data
+        while len(self.buffer) >= 2:
+            length = int.from_bytes(self.buffer[:2], "big")
+            if len(self.buffer) < 2 + length:
+                return None
+            message, self.buffer = self.buffer[2:2 + length], self.buffer[2 + length:]
+            try:
+                decoded_packet = dns.decode_dns_message(message)
+            except (ValueError, IndexError, struct.error):
+                return self.unrecognized_data(message)
+            self.logger.log(self.protocol_name + "." + self.logger.QUERY, self.transport,
+                            extra={"query": decoded_packet})
+            self.queue.put_nowait(message)
+        return None
+
+    async def answer_queries(self):
+        """Forward the queries in order to the real resolver, over TCP too."""
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self.config.get('target_dns', '127.0.0.1'), 53), 5)
+        except (TimeoutError, OSError):
+            self.transport.close()
+            return
+        try:
+            while True:
+                message = await self.queue.get()
+                writer.write(len(message).to_bytes(2, "big") + message)
+                length = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 5), "big")
+                answer = await asyncio.wait_for(reader.readexactly(length), 5)
+                self.transport.write(length.to_bytes(2, "big") + answer)
+        except (TimeoutError, OSError, asyncio.IncompleteReadError):
+            self.transport.close()
+        finally:
+            writer.close()
+
+    def connection_lost(self, exc) -> None:
+        if self.task:
+            self.task.cancel()
+        self.transport.close()
+
 
 class DnsHoneypot(BaseHoneypot):
     service_name = "dns"
@@ -84,23 +136,8 @@ class DnsHoneypot(BaseHoneypot):
         super().__init__(config, logger, bindaddr)
         # binaddr 0.0.0.0 is not accepted because real dns server is running on 127.0.0.1
         # so it mused be set in the conf file
-        def tcp_factory():
-            protocol = DnsTcpProtocol(config=config)
-            protocol.logger = logger
-            protocol.config = config
-            return protocol
-        
-        self.handler = tcp_factory
-        self.handler.logger = logger
-        self.handler.config = config
-
-        def udp_factory():
-            protocol = DnsUdpProtocol(config=config)
-            protocol.logger = logger
-            protocol.config = config
-            return protocol
-        
-        self.handler_udp = udp_factory
+        self.handler = self.factory(DnsTcpProtocol, config=config)
+        self.handler_udp = self.factory(DnsUdpProtocol, config=config)
         self.udp_transport = None
         self.udp_protocol = None
 

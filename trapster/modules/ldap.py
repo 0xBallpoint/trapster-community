@@ -1,12 +1,38 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
-from trapster.libs import ldapasn1
-from trapster.libs.ntlm import build_ntlm_type2, wrap_spnego, extract_ntlm, parse_ntlm_type3
+import os
+import random
+from datetime import UTC, datetime
 
 from pyasn1.codec.ber import decoder
+from pyasn1.error import PyAsn1Error
 
-from datetime import datetime, timezone
-import random
-import os
+from trapster.libs import ldapasn1
+from trapster.libs.ntlm import build_ntlm_type2, extract_ntlm, netntlm_hash, parse_ntlm_type3, wrap_spnego
+from trapster.modules.base import BaseHoneypot, BaseProtocol
+
+
+def windows_ber(data):
+    '''
+    Re-encode BER like Active Directory: every constructed element (SEQUENCE, SET,
+    LDAP operation) gets a 4-byte long-form length (84 xx xx xx xx), primitive values
+    keep their short length. pyasn1 always writes the shortest form, which no DC does.
+    '''
+    out, p = b"", 0
+    while p < len(data):
+        tag, first = data[p], data[p + 1]
+        header = 2
+        if first & 0x80:
+            header += first & 0x7F
+            length = int.from_bytes(data[p + 2:p + header], "big")
+        else:
+            length = first
+        value = data[p + header:p + header + length]
+        if tag & 0x20:
+            value = windows_ber(value)
+            out += bytes([tag]) + b"\x84" + len(value).to_bytes(4, "big") + value
+        else:
+            out += data[p:p + header] + value
+        p += header + length
+    return out
 
 
 class LdapProtocol(BaseProtocol):
@@ -49,6 +75,11 @@ class LdapProtocol(BaseProtocol):
 
         level = self.config.get('level')
         self._dsid, self._vtag = self._dsid_map.get(level, self._dsid_map['WinThreshold'])
+        # Windows release of a DC at this functional level (NTLM Version field)
+        self._os_version = {
+            'Windows2008Domain': (6, 0, 6002), 'Windows2008R2Domain': (6, 1, 7601),
+            'Windows2012Domain': (6, 2, 9200), 'Windows2012R2Domain': (6, 3, 9600),
+        }.get(level, (10, 0, 17763))
         self._known_users = self._common_users
 
         self.functionality_level = self.get_functionality_level(self.config.get('level'))
@@ -122,8 +153,7 @@ class LdapProtocol(BaseProtocol):
                 responses, remaining = self.process_request(remaining)
             except Exception:
                 break
-            for response in responses:
-                self.send_response(response)
+            self.send_responses(responses)
 
     def process_request(self, request):
         # parse LDAP message; decoder returns (message, unconsumed_bytes)
@@ -195,12 +225,19 @@ class LdapProtocol(BaseProtocol):
                 msg['diagnosticMessage'] = self._bind_diagnostic_message(username)
                 self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={'username': username, 'password': password})
 
+        elif authentication == 'sicilyPackageDiscovery':
+            # Microsoft Sicily: the packages the server offers, ";"-separated, in matchedDN
+            msg['resultCode'] = 0
+            msg['matchedDN'] = 'NTLM'
+            msg['diagnosticMessage'] = ''
+
         elif authentication == 'sicilyNegotiate':
             # Microsoft Sicily (NTLM) — Type 1: raw NTLM bytes, no SPNEGO wrapper.
             # Sicily Phase 1 uses resultCode=0 (success), unlike SASL which uses 14.
             # The Type 2 challenge goes in matchedDN (not serverSaslCreds).
             self._ntlm_challenge = os.urandom(8)
-            type2 = build_ntlm_type2(self._ntlm_challenge, self._hostname, self._fqdn, self._dc_parts)
+            negotiate = bytes(protocolOp['bindRequest']['authentication']['sicilyNegotiate'])
+            type2 = build_ntlm_type2(self._ntlm_challenge, self._hostname, self._fqdn, self._os_version, negotiate)
             msg['resultCode'] = 0   # success — Sicily Phase 1 convention
             msg['matchedDN'] = type2
             msg['diagnosticMessage'] = ''
@@ -211,8 +248,8 @@ class LdapProtocol(BaseProtocol):
             username, domain = parse_ntlm_type3(ntlm_type3)
             ntlm_identity = f'{domain}\\{username}' if domain else username
             self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
-                            extra={'username': ntlm_identity,
-                                   'password': ''})
+                            extra={'username': username, 'domain': domain,
+                                   'password': netntlm_hash(ntlm_type3, self._ntlm_challenge)})
             msg['resultCode'] = 49
             msg['matchedDN'] = ''
             msg['diagnosticMessage'] = self._bind_diagnostic_message(bind_name, ntlm_identity)
@@ -228,7 +265,7 @@ class LdapProtocol(BaseProtocol):
             if ntlm and ntlm[8:12] == b'\x01\x00\x00\x00':
                 # NTLM Type 1 (Negotiate) — send Type 2 challenge
                 self._ntlm_challenge = os.urandom(8)
-                type2 = build_ntlm_type2(self._ntlm_challenge, self._hostname, self._fqdn, self._dc_parts)
+                type2 = build_ntlm_type2(self._ntlm_challenge, self._hostname, self._fqdn, self._os_version, ntlm)
                 msg['resultCode'] = 14  # saslBindInProgress
                 msg['matchedDN'] = ''
                 msg['diagnosticMessage'] = ''
@@ -239,8 +276,8 @@ class LdapProtocol(BaseProtocol):
                 username, domain = parse_ntlm_type3(ntlm)
                 ntlm_identity = f'{domain}\\{username}' if domain else username
                 self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
-                                extra={'username': ntlm_identity,
-                                       'password': ''})
+                                extra={'username': username, 'domain': domain,
+                                       'password': netntlm_hash(ntlm, self._ntlm_challenge)})
                 msg['resultCode'] = 49
                 msg['matchedDN'] = ''
                 msg['diagnosticMessage'] = self._bind_diagnostic_message(bind_name, ntlm_identity)
@@ -276,10 +313,7 @@ class LdapProtocol(BaseProtocol):
 
         if name in ('and', 'or'):
             # match if any sub-filter matches (conservative: return True if any child matches)
-            for child in filter_component[name]:
-                if self._filter_matches_rootdse(child):
-                    return True
-            return False
+            return any(self._filter_matches_rootdse(child) for child in filter_component[name])
 
         if name == 'not':
             return not self._filter_matches_rootdse(filter_component['not'])
@@ -292,7 +326,8 @@ class LdapProtocol(BaseProtocol):
                 attr = str(filter_component[field]['attributeDesc'] if field != 'substrings'
                            else filter_component[field]['type']).lower()
                 return attr in self._ROOTDSE_ATTRIBUTES
-            except Exception:
+            except (PyAsn1Error, KeyError):
+                # not the alternative this filter uses
                 continue
 
         return True  # unrecognised — let it through
@@ -322,9 +357,7 @@ class LdapProtocol(BaseProtocol):
                 return msg
 
             attributes = protocolOp['searchRequest']['attributes']
-            attributes_search_values = []
-            for attr in attributes:
-                attributes_search_values.append(attr._value.decode(errors='backslashreplace'))
+            attributes_search_values = [attr._value.decode(errors='backslashreplace') for attr in attributes]
 
             msg = self.searchresentry_response(attributes_search_values)
 
@@ -345,39 +378,19 @@ class LdapProtocol(BaseProtocol):
             'Windows2012R2Domain',
             'WinThreshold', # Windows Server 2016
         ]
+        # msDS-Behavior-Version: 3 = 2008, 4 = 2008 R2, 5 = 2012, 6 = 2012 R2, 7 = 2016 and later
         try:
-            return str(identifier.index(value))
+            return str(identifier.index(value) + 3)
         except ValueError:
             return str(7) # default to 2016
 
     def searchresentry_response(self, attributes_search_values):
-        # default attribute list on Windows Server
+        # rootDSE attributes, in the order a Windows Server domain controller returns them
         dc_str = ','.join(f'DC={p}' for p in self._dc_parts)
         attributes_values = {
-            'domainFunctionality': self.functionality_level,
-            'forestFunctionality': self.functionality_level,
-            'domainControllerFunctionality': self.functionality_level,
-            'rootDomainNamingContext': dc_str,
-            'ldapServiceName': f"{self._fqdn}:{self._hostname}$@{self._fqdn.upper()}",
-            'isGlobalCatalogReady': 'TRUE',
-            'supportedSASLMechanisms': [
-                'GSSAPI', 'GSS-SPNEGO', 'EXTERNAL', 'DIGEST-MD5'
-            ],
-            'supportedLDAPVersion': [
-              '3', '2'
-            ],
-            'supportedLDAPPolicies': [
-                'MaxPoolThreads','MaxPercentDirSyncRequests','MaxDatagramRecv','MaxReceiveBuffer','InitRecvTimeout','MaxConnections','MaxConnIdleTime','MaxPageSize','MaxBatchReturnMessages','MaxQueryDuration','MaxDirSyncDuration','MaxTempTableSize','MaxResultSetSize','MinResultSets','MaxResultSetsPerConn','MaxNotificationPerConn','MaxValRange','MaxValRangeTransitive','ThreadMemoryLimit','SystemMemoryLimitPercent'
-            ],
-            'supportedControl': [
-                '1.2.840.113556.1.4.319','1.2.840.113556.1.4.801','1.2.840.113556.1.4.473','1.2.840.113556.1.4.528','1.2.840.113556.1.4.417','1.2.840.113556.1.4.619','1.2.840.113556.1.4.841','1.2.840.113556.1.4.529','1.2.840.113556.1.4.805','1.2.840.113556.1.4.521','1.2.840.113556.1.4.970','1.2.840.113556.1.4.1338','1.2.840.113556.1.4.474','1.2.840.113556.1.4.1339','1.2.840.113556.1.4.1340','1.2.840.113556.1.4.1413','2.16.840.1.113730.3.4.9','2.16.840.1.113730.3.4.10','1.2.840.113556.1.4.1504','1.2.840.113556.1.4.1852','1.2.840.113556.1.4.802','1.2.840.113556.1.4.1907','1.2.840.113556.1.4.1948','1.2.840.113556.1.4.1974','1.2.840.113556.1.4.1341','1.2.840.113556.1.4.2026','1.2.840.113556.1.4.2064','1.2.840.113556.1.4.2065','1.2.840.113556.1.4.2066','1.2.840.113556.1.4.2090','1.2.840.113556.1.4.2205','1.2.840.113556.1.4.2204','1.2.840.113556.1.4.2206','1.2.840.113556.1.4.2211','1.2.840.113556.1.4.2239','1.2.840.113556.1.4.2255','1.2.840.113556.1.4.2256','1.2.840.113556.1.4.2309','1.2.840.113556.1.4.2330','1.2.840.113556.1.4.2354'
-            ],
-            'supportedCapabilities' : [
-                '1.2.840.113556.1.4.800','1.2.840.113556.1.4.1670','1.2.840.113556.1.4.1791','1.2.840.113556.1.4.1935','1.2.840.113556.1.4.2080','1.2.840.113556.1.4.2237'
-            ],
+            'currentTime': datetime.now(UTC).strftime('%Y%m%d%H%M%S.0Z'),
             'subschemaSubentry' : f"CN=Aggregate,CN=Schema,CN=Configuration,{dc_str}",
-            'serverName' : f"CN={self._hostname},CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,{dc_str}",
-            'schemaNamingContext' : f"CN=Schema,CN=Configuration,{dc_str}",
+            'dsServiceName': f"CN=NTDS Settings,CN={self._hostname},CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,{dc_str}",
             'namingContexts' : [
                 dc_str,
                 f"CN=Configuration,{dc_str}",
@@ -385,20 +398,42 @@ class LdapProtocol(BaseProtocol):
                 f"DC=DomainDnsZones,{dc_str}",
                 f"DC=ForestDnsZones,{dc_str}",
             ],
-            'isSynchronized': 'TRUE',
-            'highestCommittedUSN': self._highest_committed_usn,
-            'dsServiceName': f"CN=NTDS Settings,CN={self._hostname},CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,{dc_str}",
-            'dnsHostName': f"{self._hostname}.{self._fqdn}",
             'defaultNamingContext': dc_str,
-            'currentTime': datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S.0Z'),
-            'configurationNamingContext': f"CN=Configuration,{dc_str}"
+            'rootDomainNamingContext': dc_str,
+            'configurationNamingContext': f"CN=Configuration,{dc_str}",
+            'schemaNamingContext' : f"CN=Schema,CN=Configuration,{dc_str}",
+            'serverName' : f"CN={self._hostname},CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,{dc_str}",
+            'supportedControl': [
+                '1.2.840.113556.1.4.319','1.2.840.113556.1.4.801','1.2.840.113556.1.4.473','1.2.840.113556.1.4.528','1.2.840.113556.1.4.417','1.2.840.113556.1.4.619','1.2.840.113556.1.4.841','1.2.840.113556.1.4.529','1.2.840.113556.1.4.805','1.2.840.113556.1.4.521','1.2.840.113556.1.4.970','1.2.840.113556.1.4.1338','1.2.840.113556.1.4.474','1.2.840.113556.1.4.1339','1.2.840.113556.1.4.1340','1.2.840.113556.1.4.1413','2.16.840.1.113730.3.4.9','2.16.840.1.113730.3.4.10','1.2.840.113556.1.4.1504','1.2.840.113556.1.4.1852','1.2.840.113556.1.4.802','1.2.840.113556.1.4.1907','1.2.840.113556.1.4.1948','1.2.840.113556.1.4.1974','1.2.840.113556.1.4.1341','1.2.840.113556.1.4.2026','1.2.840.113556.1.4.2064','1.2.840.113556.1.4.2065','1.2.840.113556.1.4.2066','1.2.840.113556.1.4.2090','1.2.840.113556.1.4.2205','1.2.840.113556.1.4.2204','1.2.840.113556.1.4.2206','1.2.840.113556.1.4.2211','1.2.840.113556.1.4.2239','1.2.840.113556.1.4.2255','1.2.840.113556.1.4.2256','1.2.840.113556.1.4.2309','1.2.840.113556.1.4.2330','1.2.840.113556.1.4.2354'
+            ],
+            'supportedLDAPVersion': [
+              '3', '2'
+            ],
+            'supportedLDAPPolicies': [
+                'MaxPoolThreads','MaxPercentDirSyncRequests','MaxDatagramRecv','MaxReceiveBuffer','InitRecvTimeout','MaxConnections','MaxConnIdleTime','MaxPageSize','MaxBatchReturnMessages','MaxQueryDuration','MaxDirSyncDuration','MaxTempTableSize','MaxResultSetSize','MinResultSets','MaxResultSetsPerConn','MaxNotificationPerConn','MaxValRange','MaxValRangeTransitive','ThreadMemoryLimit','SystemMemoryLimitPercent'
+            ],
+            'highestCommittedUSN': self._highest_committed_usn,
+            'supportedSASLMechanisms': [
+                'GSSAPI', 'GSS-SPNEGO', 'EXTERNAL', 'DIGEST-MD5'
+            ],
+            'dnsHostName': f"{self._hostname}.{self._fqdn}",
+            'ldapServiceName': f"{self._fqdn}:{self._hostname}$@{self._fqdn.upper()}",
+            'supportedCapabilities' : [
+                '1.2.840.113556.1.4.800','1.2.840.113556.1.4.1670','1.2.840.113556.1.4.1791','1.2.840.113556.1.4.1935','1.2.840.113556.1.4.2080','1.2.840.113556.1.4.2237'
+            ],
+            'isSynchronized': 'TRUE',
+            'isGlobalCatalogReady': 'TRUE',
+            'domainFunctionality': self.functionality_level,
+            'forestFunctionality': self.functionality_level,
+            'domainControllerFunctionality': self.functionality_level,
         }
   
-        # Filter the dictionary based on search value
-        if attributes_search_values == []:
+        # No attribute list, or "*": every attribute. Attribute names are case-insensitive.
+        requested = {name.lower() for name in attributes_search_values}
+        if not requested or '*' in requested:
             filtered_values = attributes_values
         else:
-            filtered_values = {k: attributes_values[k] for k in attributes_search_values if k in attributes_values}
+            filtered_values = {k: v for k, v in attributes_values.items() if k.lower() in requested}
 
         # Create a list to hold PartialAttribute objects
         partial_attributes = []
@@ -434,12 +469,16 @@ class LdapProtocol(BaseProtocol):
         msg['diagnosticMessage'] = ''
         return msg
 
-    def send_response(self, response):
+    def send_responses(self, responses):
+        # The replies to one request in a single write, as a DC does (entry and
+        # done in one segment): impacket reads them with one recv()
         try:
-            resp = ldapasn1.encoder.encode(response)
-            self.transport.write(resp)
+            data = b"".join(windows_ber(ldapasn1.encoder.encode(response)) for response in responses)
         except Exception:
             self.transport.close()
+            return
+        if data:
+            self.transport.write(data)
         
 
 class LdapHoneypot(BaseHoneypot):
@@ -448,6 +487,4 @@ class LdapHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: LdapProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
+        self.handler = self.factory(LdapProtocol, config=config)
