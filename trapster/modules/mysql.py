@@ -14,6 +14,7 @@ from trapster.libs.tls import StartTLS, ensure_files, make_cert, past_date, pem,
 from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 DEFAULT_VERSION = "5.5.5-10.11.20-MariaDB"
+DATA_DIRECTORY = "trapster/data/ssl/mysql"
 
 # Every family below was captured from the official docker image (default configuration).
 #   (product, first version, last version, capabilities low, charset, capabilities high,
@@ -75,23 +76,33 @@ def parse_version(version):
     return None
 
 
-def mariadb_tls():
-    """
-    MariaDB >= 11.4 creates a new self-signed certificate at every start when none is
-    configured: CN=MariaDB Server, RSA 4096, 10 years, no extension. Kept in memory.
-    """
+def mariadb_certificate():
     now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
     cert, key = make_cert("MariaDB Server", key_size=4096, serial=1, not_before=now)
+    return key, cert
+
+
+def mariadb_tls(key_path=None, cert_path=None):
+    """
+    MariaDB >= 11.4 creates a new self-signed certificate at every start when none is
+    configured: CN=MariaDB Server, RSA 4096, 10 years, no extension. Kept in memory, or
+    in the configured files (kept if they exist).
+    """
+    if key_path and cert_path:
+        paths = ensure_files(key_path, cert_path, mariadb_certificate)
+        return server_context(paths[1], paths[0]) if paths else None
+    key, cert = mariadb_certificate()
     return server_context(pem(cert), pem(key))
 
 
-def mysql_tls(version, directory="trapster/data/ssl/mysql"):
+def mysql_tls(version, key_path=None, cert_path=None):
     """
     MySQL >= 5.7 creates, once at data directory initialisation, a CA (serial 1) and a
     server certificate (serial 2) named after its version. Kept on disk like the real
-    files, in a directory per version. Returns (key path, certificate chain path) or None.
+    files: the configured files (kept if they exist), or a directory per version.
+    Returns (key path, certificate chain path) or None.
     """
-    directory = Path(directory) / version
+    directory = Path(DATA_DIRECTORY) / version
 
     def generate():
         prefix = f"MySQL_Server_{version}_Auto_Generated_"
@@ -102,10 +113,12 @@ def mysql_tls(version, directory="trapster/data/ssl/mysql"):
                               extensions=[(x509.BasicConstraints(ca=False, path_length=None), True)])
         return key, [cert, ca]
 
-    return ensure_files(directory / "server-key.pem", directory / "server-cert.pem", generate)
+    if not (key_path and cert_path):
+        key_path, cert_path = directory / "server-key.pem", directory / "server-cert.pem"
+    return ensure_files(key_path, cert_path, generate)
 
 
-def mysql_rsa_key(version, directory="trapster/data/ssl/mysql"):
+def mysql_rsa_key(version, directory=DATA_DIRECTORY):
     """RSA key pair of caching_sha2_password / sha256_password, created with the data directory."""
     path = Path(directory) / version / "private_key.pem"
     try:
@@ -314,17 +327,14 @@ class MysqlHoneypot(BaseHoneypot):
 
         tls, rsa_key = None, None
         number = re.match(r"\d+\.\d+\.\d+", config["version"]).group(0)
+        key, cert = config.get("key"), config.get("certificate")
         if family[7] == "mysql":
-            rsa_key = mysql_rsa_key(number)
-        if family[7]:
-            max_tls12 = family[1] == (5, 7)
-            if config.get("key") and config.get("certificate"):
-                # certificate installed by the administrator
-                tls = server_context(config["certificate"], config["key"], max_tls12)
-            elif family[7] == "mariadb":
-                tls = mariadb_tls()
-            else:
-                paths = mysql_tls(number)
-                tls = server_context(paths[1], paths[0], max_tls12) if paths else None
+            # the server's files live together: next to the configured key, if any
+            rsa_key = mysql_rsa_key(number, Path(key).parent if key else DATA_DIRECTORY)
+        if family[7] == "mariadb":
+            tls = mariadb_tls(key, cert)
+        elif family[7]:
+            paths = mysql_tls(number, key, cert)
+            tls = server_context(paths[1], paths[0], max_tls12=family[1] == (5, 7)) if paths else None
 
         self.handler = self.factory(MysqlProtocol, config=config, family=family, tls=tls, rsa_key=rsa_key)

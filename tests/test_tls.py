@@ -2,9 +2,11 @@ import datetime
 import pathlib
 from unittest.mock import MagicMock, patch
 
+import pytest
 from cryptography import x509
 
 from trapster.libs.tls import StartTLS, ensure_files, ensure_self_signed, make_cert, pem, server_context
+from trapster.modules import HttpsHoneypot, MysqlHoneypot
 
 
 def test_make_cert_self_signed_and_signed_by_ca():
@@ -73,3 +75,31 @@ def test_start_tls_without_context_closes():
     protocol.transport = MagicMock()
     protocol.start_tls(None)
     protocol.transport.close.assert_called_once()
+
+
+def subject(cert_path):
+    return x509.load_pem_x509_certificate(cert_path.read_bytes()).subject.rfc4514_string()
+
+
+def test_https_default_certificate_goes_to_configured_files(tmp_path):
+    key, cert = tmp_path / "key.pem", tmp_path / "certificate.pem"
+    config = {"port": 8443, "hostname": "web01", "domain": "corp.local", "key": str(key), "certificate": str(cert)}
+    HttpsHoneypot(config, MagicMock())
+    assert subject(cert) == "CN=web01.corp.local"  # the snakeoil certificate, not a custom one
+
+
+@pytest.mark.parametrize("version, cn", [
+    ("8.4.3", "CN=MySQL_Server_8.4.3_Auto_Generated_Server_Certificate"),
+    ("5.5.5-11.4.5-MariaDB", "CN=MariaDB Server"),
+])
+def test_mysql_generates_configured_files(tmp_path, version, cn):
+    key, cert = tmp_path / "key.pem", tmp_path / "certificate.pem"
+    MysqlHoneypot({"port": 3306, "version": version, "key": str(key), "certificate": str(cert)}, MagicMock())
+    assert key.is_file() and subject(cert) == cn
+
+
+def test_mysql_keeps_its_rsa_key_next_to_the_configured_key(tmp_path):
+    config = {"port": 3306, "version": "8.4.3", "key": str(tmp_path / "key.pem"),
+              "certificate": str(tmp_path / "certificate.pem")}
+    MysqlHoneypot(config, MagicMock())
+    assert (tmp_path / "8.4.3" / "private_key.pem").is_file()

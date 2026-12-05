@@ -32,10 +32,11 @@ class HttpsHoneypot(HttpHoneypot):
         self.certificate_path = Path(config.get("certificate") or "trapster/data/ssl/https/certificate.pem")
 
         custom = ("country_name", "state_or_province_name", "locality_name", "organization_name",
-                  "common_name", "not_valid_before", "not_valid_after", "key", "certificate")
+                  "common_name", "not_valid_before", "not_valid_after")
         paths = None if any(config.get(k) for k in custom) else snakeoil(config)
         if paths:
             # Default: Apache's default-ssl site, with the host's snakeoil certificate
+            # (in the configured key/certificate files, kept if they exist)
             self.key_path, self.certificate_path = map(Path, paths)
         else:
             self.generate_certificate()
