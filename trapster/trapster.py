@@ -164,7 +164,6 @@ def main():
         return
       
     manager = TrapsterManager(config)
-    logger.whitelist_ips = []
     manager.logger = logger
 
     try:

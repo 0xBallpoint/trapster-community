@@ -9,6 +9,14 @@ from .redis import RedisLogger
 
 
 def set_logger(config):
+    logger = _build_logger(config)
+    if logger is not None:
+        # sources whose events are dropped (exact IP addresses)
+        logger.whitelist_ips = list(config.get("whitelist_ips") or [])
+    return logger
+
+
+def _build_logger(config):
     node_id = config.get("id")
     try:
         logger_cfg = config.get("logger", {})
