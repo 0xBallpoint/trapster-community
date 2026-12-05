@@ -116,6 +116,46 @@ def test_failed_logins_then_disconnect(session):
     assert logins == [{"username": "root", "password": "toor"}] * 5
 
 
+def data_events(protocol):
+    return [c.kwargs["data"] for c in protocol.logger.log.call_args_list if c.args[0] == "telnet." + protocol.logger.DATA]
+
+
+def test_one_data_event_per_line(session):
+    # a client in character mode sends a packet per key: one telnet.data per line, not per key
+    protocol, transport, loop = session
+    login(protocol, transport)
+    for key in b"root\r\x00toor\r\x00":
+        protocol.data_received(bytes([key]))
+    events = data_events(protocol)
+    assert len(events) == 2
+    assert events[0].endswith(b"root\r") and events[1] == b"\x00toor\r"
+
+    protocol.data_received(b"ad")
+    protocol.data_received(b"min")
+    protocol.connection_lost(None)
+    assert data_events(protocol)[2:] == [b"\x00admin"]
+
+
+def test_data_event_size_is_bounded(session):
+    protocol, transport, loop = session
+    login(protocol, transport)
+    for _ in range(3 * protocol.DATA_LOG_MAX // 1024):
+        protocol.data_received(b"A" * 1024)
+    events = data_events(protocol)
+    assert len(events) == 3 and all(len(e) <= protocol.DATA_LOG_MAX + 1024 for e in events)
+
+
+def test_empty_lines_while_waiting_are_not_one_event_each(session):
+    # during the failure delay, Enter does nothing: no telnet.data per line either
+    protocol, transport, loop = session
+    login(protocol, transport)
+    protocol.data_received(b"root\r\n")
+    protocol.data_received(b"toor\r\n")
+    for _ in range(1000):
+        protocol.data_received(b"\r\n")
+    assert len(data_events(protocol)) == 2
+
+
 def test_login_timeout(session):
     protocol, transport, loop = session
     login(protocol, transport)

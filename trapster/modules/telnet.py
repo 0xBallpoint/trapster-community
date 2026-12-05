@@ -222,6 +222,7 @@ class InetutilsTelnetProtocol(BaseProtocol):
     FAIL_DELAY = 3.0           # pam_faildelay in Debian's /etc/pam.d/login
     MAX_TRIES = 5
     LOGIN_TIMEOUT = 60
+    DATA_LOG_MAX = 65536       # bytes kept before a telnet.data event is written anyway
     ptys = set()               # pts numbers in use, like a real host's
 
     def __init__(self, config=None):
@@ -233,6 +234,7 @@ class InetutilsTelnetProtocol(BaseProtocol):
         self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
         self.hostname = (self.config.get("hostname") or "debian").encode()
         self.buffer = b""
+        self.received = b""                       # client bytes not logged yet
         self.answers = {}                         # (our verb, option) -> client agreed
         self.pending = set(self.STAGE1)
         self.pending_sb = set()
@@ -247,15 +249,24 @@ class InetutilsTelnetProtocol(BaseProtocol):
         self.send_options(self.STAGE1)
 
     def connection_lost(self, exc):
+        self.log_received()
         if self.timer:
             self.timer.cancel()
         self.ptys.discard(self.pty)
+
+    def log_received(self):
+        # one telnet.data per line rather than per packet: a client in character mode sends a packet per key
+        if self.received:
+            self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=self.received)
+            self.received = b""
 
     def send_options(self, options):
         self.transport.write(b"".join(IAC + verb + bytes([option]) for verb, option in options))
 
     def data_received(self, data):
-        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+        self.received += data
+        if len(self.received) >= self.DATA_LOG_MAX:
+            self.log_received()
         self.buffer += data
         text = b""
         while self.buffer:
@@ -386,6 +397,8 @@ class InetutilsTelnetProtocol(BaseProtocol):
         return self.state == "username" and (self.tries > 0 or self.answers.get((WILL, self.ECHO)) is not False)
 
     def enter(self):
+        if self.state in ("username", "password"):
+            self.log_received()
         if self.state == "password" or self.echoing():
             self.transport.write(b"\r\n")
         line, self.line = self.line, b""
