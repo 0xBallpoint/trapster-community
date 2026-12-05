@@ -92,6 +92,4 @@ class RsyncHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: RsyncProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
+        self.handler = self.factory(RsyncProtocol, config=config)

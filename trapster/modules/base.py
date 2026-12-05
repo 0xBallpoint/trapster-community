@@ -1,9 +1,16 @@
 import asyncio
 import errno
 import logging
+import random
 from typing import Optional
 
 # https://svn.nmap.org/nmap/nmap-service-probes
+
+
+def pam_fail_delay(base):
+    """PAM's failure delay: `base` spread by up to +/- 50%, the mean of three draws (pam_delay.c)."""
+    return base * (1 + sum(random.random() for _ in range(3)) / 3 - 0.5)
+
 
 class ProtocolError(Exception):
     pass
@@ -56,11 +63,19 @@ class BaseHoneypot(object):
     def __init__(self, config, logger, bindaddr="0.0.0.0", **kwargs):
         self.port = config['port']
         self.bindaddr = bindaddr
-        self.logger = logger 
-        self.handler = BaseProtocol
-        self.handler.logger = logger
+        self.config = config
+        self.logger = logger
+        self.handler = self.factory(BaseProtocol)
         self.server = None
         self.task = None
+
+    def factory(self, protocol_class, **kwargs):
+        """Protocol factory for the event loop: one protocol per connection, logging to this honeypot."""
+        def make():
+            protocol = protocol_class(**kwargs)
+            protocol.logger = self.logger
+            return protocol
+        return make
 
     def _log_bind_error(self, exc: Exception = None):
         if isinstance(exc, OSError) and exc.errno == errno.EACCES:

@@ -3,6 +3,7 @@ import hashlib
 import ipaddress
 import logging
 import secrets
+import time
 
 from starlette.requests import ClientDisconnect
 from fastapi import FastAPI, Request, Response
@@ -36,13 +37,12 @@ STANDARD_METHODS = {"GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "PATCH", 
 def _patch_hypercorn_reason():
     """Let config.yaml override the HTTP/1.1 reason phrase.
 
-    Hypercorn builds an h11.Response without a reason, so h11 derives the
-    standard phrase from the status code. We wrap _send_h11_event so that, when
+    Hypercorn builds an h11.Response without a reason, which h11 sends empty
+    ("HTTP/1.1 200 ", as Tomcat 8.5+ does). We wrap _send_h11_event so that, when
     the current stream's ASGI scope carries a reason (see _REASON_STATE_KEY),
-    the h11.Response is rebuilt with that reason. HTTP/2 has no reason phrase,
-    so this only affects h11 connections; if this patch fails to apply (e.g. a
-    future hypercorn version reshapes H11Protocol), requests simply get the
-    standard reason phrase instead of the configured one.
+    the h11.Response is rebuilt with that reason: skins of servers that send
+    phrases set `reason` on their responses. HTTP/2 has no reason phrase, so
+    this only affects h11 connections.
     """
     try:
         from hypercorn.protocol import h11 as hyper_h11
@@ -192,6 +192,11 @@ class HttpHandler:
             "query_string": dict(request.query_params),
             "content_type": request.headers.get("content-type"),
             "host": request.headers.get("host"),
+            # Name and port a server signature shows (Apache's "Server at NAME Port N"):
+            # the Host header's (lowercased), else the local address
+            "server_name": (request.url.hostname if request.headers.get("host")
+                            else (request.scope.get("server") or ("", 0))[0]),
+            "server_port": request.url.port or (request.scope.get("server") or ("", 0))[1],
             "secure": request.url.scheme == "https",
             "scheme": request.url.scheme,
             "path_qs": str(request.url).split(request.base_url.netloc, 1)[1],
@@ -249,6 +254,14 @@ class HttpHandler:
         eval_env.globals['md5'] = lambda s: hashlib.md5(str(s).encode()).hexdigest()
         eval_env.globals['etag'] = self.make_etag_fn(deploy_seed, route_ref)
         eval_env.globals['route'] = ''
+        # Per-deployment values such as a file's install time:
+        #   seeded_int(key, low, high) -> int in [low, high], stable for the deployment
+        #   now -> current Unix time; http_date(t) -> "Tue, 14 Oct 2025 09:12:44 GMT"
+        eval_env.globals['seeded_int'] = lambda key, low, high: int(low) + int.from_bytes(
+            hashlib.sha256(f"{deploy_seed}:{key}".encode()).digest()[:8], "big") % (int(high) - int(low) + 1)
+        eval_env.globals['now'] = int(time.time())
+        eval_env.globals['http_date'] = lambda t: datetime.fromtimestamp(int(t), timezone.utc).strftime(
+            '%a, %d %b %Y %H:%M:%S GMT')
 
         def evaluate(value):
             if isinstance(value, str) and ('{{' in value or '{%' in value):
@@ -506,6 +519,8 @@ class HttpHandler:
             return await self.handle_error(request, 401)
 
         target = str(request.url).split(request.base_url.netloc, 1)[1]
+        if request.scope.get("path") == "*":  # Starlette's URL turns "OPTIONS *" into "/*"
+            target = "*"
         endpoint_config = self.get_endpoint_config(target, request.method)
 
         if endpoint_config:
@@ -514,9 +529,12 @@ class HttpHandler:
                                  **endpoint_config.get('headers', {})}
             if self._is_not_modified(request, combined_headers):
                 await self.log(request, self._log_type(request), 304)
+                # A skin that sets reason phrases is for a server that sends them
+                if endpoint_config.get('reason'):
+                    request.scope.setdefault("state", {})[_REASON_STATE_KEY] = "Not Modified"
                 return Response(content=b"", status_code=304,
                                 headers={k: v for k, v in combined_headers.items()
-                                         if k.lower() in ("etag", "cache-control", "last-modified")})
+                                         if k.lower() in ("server", "etag", "cache-control", "last-modified")})
             content, status_code = await self.get_content(endpoint_config, request)
             status_code = endpoint_config.get('status_code', status_code)
             headers = dict(endpoint_config.get('headers', {}))
@@ -912,6 +930,10 @@ class HttpHoneypot(BaseHoneypot):
         async def custom_method_middleware(request: Request, call_next):
             if request.method not in STANDARD_METHODS:
                 return await self.handler.handle_unknown_method(request)
+            # "OPTIONS *" has no path for FastAPI's router (it would answer its own JSON 404):
+            # the skin answers it, with a "\*" endpoint or its default response
+            if request.scope.get("path") == "*":
+                return await self.handler.handle_request(request)
             return await call_next(request)
 
     def _hypercorn_config(self):

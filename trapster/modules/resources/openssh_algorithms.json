@@ -1,0 +1,775 @@
+{
+ "releases": {
+  "6.6": 0,
+  "6.7": 1,
+  "6.8": 1,
+  "6.9": 2,
+  "7.0": 2,
+  "7.1": 2,
+  "7.2": 3,
+  "7.3": 4,
+  "7.4": 5,
+  "7.5": 5,
+  "7.6": 5,
+  "7.7": 5,
+  "7.8": 6,
+  "7.9": 6,
+  "8.0": 6,
+  "8.1": 6,
+  "8.2": 7,
+  "8.3": 7,
+  "8.4": 7,
+  "8.5": 7,
+  "8.6": 7,
+  "8.7": 7,
+  "8.8": 8,
+  "8.9": 9,
+  "9.0": 10,
+  "9.1": 10,
+  "9.2": 10,
+  "9.3": 10,
+  "9.4": 10,
+  "9.5": 10,
+  "9.6": 11,
+  "9.7": 11,
+  "9.8": 11,
+  "9.9": 12,
+  "10.0": 13,
+  "10.1": 13,
+  "10.2": 13,
+  "10.3": 13,
+  "10.4": 13,
+  "10.5": 13,
+  "10.6": 13
+ },
+ "profiles": [
+  {
+   "kex": [
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group-exchange-sha1",
+    "diffie-hellman-group14-sha1",
+    "diffie-hellman-group1-sha1"
+   ],
+   "hostkey": [
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "arcfour256",
+    "arcfour128",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com",
+    "chacha20-poly1305@openssh.com",
+    "aes128-cbc",
+    "3des-cbc",
+    "blowfish-cbc",
+    "cast128-cbc",
+    "aes192-cbc",
+    "aes256-cbc",
+    "arcfour",
+    "rijndael-cbc@lysator.liu.se"
+   ],
+   "mac": [
+    "hmac-md5-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-ripemd160-etm@openssh.com",
+    "hmac-sha1-96-etm@openssh.com",
+    "hmac-md5-96-etm@openssh.com",
+    "hmac-md5",
+    "hmac-sha1",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-ripemd160",
+    "hmac-ripemd160@openssh.com",
+    "hmac-sha1-96",
+    "hmac-md5-96"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com",
+    "zlib"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group14-sha1"
+   ],
+   "hostkey": [
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com",
+    "chacha20-poly1305@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com",
+    "zlib"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group14-sha1"
+   ],
+   "hostkey": [
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com",
+    "zlib"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group14-sha1"
+   ],
+   "hostkey": [
+    "ssh-rsa",
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com",
+    "zlib"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256",
+    "diffie-hellman-group14-sha1"
+   ],
+   "hostkey": [
+    "ssh-rsa",
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com",
+    "zlib"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256",
+    "diffie-hellman-group14-sha1"
+   ],
+   "hostkey": [
+    "ssh-rsa",
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256",
+    "diffie-hellman-group14-sha1"
+   ],
+   "hostkey": [
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256"
+   ],
+   "hostkey": [
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256"
+   ],
+   "hostkey": [
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  },
+  {
+   "kex": [
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "sntrup761x25519-sha512@openssh.com",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256"
+   ],
+   "hostkey": [
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  },
+  {
+   "kex": [
+    "sntrup761x25519-sha512@openssh.com",
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256"
+   ],
+   "hostkey": [
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  },
+  {
+   "kex": [
+    "sntrup761x25519-sha512@openssh.com",
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256",
+    "ext-info-s",
+    "kex-strict-s-v00@openssh.com"
+   ],
+   "hostkey": [
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  },
+  {
+   "kex": [
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "mlkem768x25519-sha256",
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256",
+    "ext-info-s",
+    "kex-strict-s-v00@openssh.com"
+   ],
+   "hostkey": [
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  },
+  {
+   "kex": [
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "ext-info-s",
+    "kex-strict-s-v00@openssh.com"
+   ],
+   "hostkey": [
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ecdsa-sha2-nistp256",
+    "ssh-ed25519"
+   ],
+   "enc": [
+    "chacha20-poly1305@openssh.com",
+    "aes128-gcm@openssh.com",
+    "aes256-gcm@openssh.com",
+    "aes128-ctr",
+    "aes192-ctr",
+    "aes256-ctr"
+   ],
+   "mac": [
+    "umac-64-etm@openssh.com",
+    "umac-128-etm@openssh.com",
+    "hmac-sha2-256-etm@openssh.com",
+    "hmac-sha2-512-etm@openssh.com",
+    "hmac-sha1-etm@openssh.com",
+    "umac-64@openssh.com",
+    "umac-128@openssh.com",
+    "hmac-sha2-256",
+    "hmac-sha2-512",
+    "hmac-sha1"
+   ],
+   "comp": [
+    "none",
+    "zlib@openssh.com"
+   ]
+  }
+ ],
+ "rhel": {
+  "releases": {
+   "8.0": 0,
+   "8.7": 1,
+   "9.9": 1
+  },
+  "profiles": [
+   {
+    "kex": [
+     "curve25519-sha256",
+     "curve25519-sha256@libssh.org",
+     "ecdh-sha2-nistp256",
+     "ecdh-sha2-nistp384",
+     "ecdh-sha2-nistp521",
+     "diffie-hellman-group-exchange-sha256",
+     "diffie-hellman-group14-sha256",
+     "diffie-hellman-group16-sha512",
+     "diffie-hellman-group18-sha512",
+     "diffie-hellman-group-exchange-sha1",
+     "diffie-hellman-group14-sha1",
+     "kex-strict-s-v00@openssh.com"
+    ],
+    "hostkey": [
+     "rsa-sha2-512",
+     "rsa-sha2-256",
+     "ssh-rsa",
+     "ecdsa-sha2-nistp256",
+     "ssh-ed25519"
+    ],
+    "enc": [
+     "aes256-gcm@openssh.com",
+     "chacha20-poly1305@openssh.com",
+     "aes256-ctr",
+     "aes256-cbc",
+     "aes128-gcm@openssh.com",
+     "aes128-ctr",
+     "aes128-cbc"
+    ],
+    "mac": [
+     "hmac-sha2-256-etm@openssh.com",
+     "hmac-sha1-etm@openssh.com",
+     "umac-128-etm@openssh.com",
+     "hmac-sha2-512-etm@openssh.com",
+     "hmac-sha2-256",
+     "hmac-sha1",
+     "umac-128@openssh.com",
+     "hmac-sha2-512"
+    ],
+    "comp": [
+     "none",
+     "zlib@openssh.com"
+    ]
+   },
+   {
+    "kex": [
+     "curve25519-sha256",
+     "curve25519-sha256@libssh.org",
+     "ecdh-sha2-nistp256",
+     "ecdh-sha2-nistp384",
+     "ecdh-sha2-nistp521",
+     "diffie-hellman-group-exchange-sha256",
+     "diffie-hellman-group14-sha256",
+     "diffie-hellman-group16-sha512",
+     "diffie-hellman-group18-sha512",
+     "ext-info-s",
+     "kex-strict-s-v00@openssh.com"
+    ],
+    "hostkey": [
+     "rsa-sha2-512",
+     "rsa-sha2-256",
+     "ecdsa-sha2-nistp256",
+     "ssh-ed25519"
+    ],
+    "enc": [
+     "aes256-gcm@openssh.com",
+     "chacha20-poly1305@openssh.com",
+     "aes256-ctr",
+     "aes128-gcm@openssh.com",
+     "aes128-ctr"
+    ],
+    "mac": [
+     "hmac-sha2-256-etm@openssh.com",
+     "hmac-sha1-etm@openssh.com",
+     "umac-128-etm@openssh.com",
+     "hmac-sha2-512-etm@openssh.com",
+     "hmac-sha2-256",
+     "hmac-sha1",
+     "umac-128@openssh.com",
+     "hmac-sha2-512"
+    ],
+    "comp": [
+     "none",
+     "zlib@openssh.com"
+    ]
+   }
+  ]
+ }
+}

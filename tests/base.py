@@ -1,4 +1,19 @@
 import asyncio
+from unittest.mock import MagicMock
+
+from trapster.logger import JsonLogger
+
+
+def connect(protocol, peer=None):
+    """Open a connection on `protocol` with a mocked logger and transport: (protocol, transport)."""
+    protocol.logger = MagicMock(JsonLogger('trapster-1'))
+    transport = MagicMock()
+    transport.is_closing.return_value = False
+    if peer:
+        transport.get_extra_info.return_value = peer
+    protocol.connection_made(transport)
+    return protocol, transport
+
 
 class BaseServerTest:
     def __init__(self, server_class, service_config, logger, bindaddr='127.0.0.1'):

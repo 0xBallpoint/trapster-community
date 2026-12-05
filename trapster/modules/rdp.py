@@ -1,18 +1,13 @@
 from trapster.modules.base import BaseProtocol, BaseHoneypot
+from trapster.libs.tls import StartTLS, ensure_self_signed, server_context
+from trapster.libs.ntlm import build_ntlm_type2
 
-import asyncio
-import datetime
 import os
 import re
-import ssl
 import struct
-from pathlib import Path
 
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives import serialization, hashes
 from cryptography import x509
-from cryptography.x509.oid import NameOID
+
 
 # RDP Security Protocol constants (MS-RDPBCGR 2.2.1.2.1)
 PROTOCOL_RDP      = 0x00000000
@@ -21,18 +16,12 @@ PROTOCOL_HYBRID   = 0x00000002
 PROTOCOL_HYBRID_EX = 0x00000008
 
 
-def _has_content(path):
-    """True when *path* is an existing file with data (empty files don't count)."""
-    return path.is_file() and path.stat().st_size > 0
+class RdpProtocol(StartTLS, BaseProtocol):
 
-
-class RdpProtocol(BaseProtocol):
-
-    def __init__(self, config=None):
+    def __init__(self, config=None, tls=None):
         self.config = config or {}
+        self.tls = tls
         self.config.setdefault("version", "2019")
-        self.config.setdefault("ntlm_hostname", "WIN-RDP")
-        self.config.setdefault("ntlm_domain", "WORKGROUP")
         self.protocol_name = "rdp"
         self.state = "CR"
         self.username = ""
@@ -154,35 +143,9 @@ class RdpProtocol(BaseProtocol):
         self.transport.write(self._build_cc(src_ref, selected if include_neg else None))
 
         if selected in (PROTOCOL_SSL, PROTOCOL_HYBRID, PROTOCOL_HYBRID_EX):
-            self.state = 'TLS'
-            asyncio.get_running_loop().create_task(self._start_tls())
+            self.state = 'NLA'  # once TLS is up
+            self.start_tls(self.tls)
         else:
-            self.transport.close()
-
-    # ---- TLS upgrade ----
-
-    async def _start_tls(self):
-        key_path = self.config.get('key_path')
-        cert_path = self.config.get('cert_path')
-        if not key_path or not cert_path:
-            self.transport.close()
-            return
-
-        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        try:
-            ssl_ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
-        except Exception:
-            self.transport.close()
-            return
-
-        loop = asyncio.get_running_loop()
-        try:
-            new_transport = await loop.start_tls(
-                self.transport, self, ssl_ctx, server_side=True
-            )
-            self.transport = new_transport
-            self.state = 'NLA'
-        except Exception:
             self.transport.close()
 
     # ---- NLA / CredSSP / NTLM ----
@@ -196,67 +159,10 @@ class RdpProtocol(BaseProtocol):
         else:
             return bytes([tag, 0x82, n >> 8, n & 0xff]) + value
 
-    def _build_ntlm_challenge(self):
-        """Build an NTLM Type 2 (Challenge) message with realistic OS/host metadata."""
-        hostname = self.config.get('ntlm_hostname', 'WIN-RDP').encode('utf-16-le')
-        domain   = self.config.get('ntlm_domain',   'WORKGROUP').encode('utf-16-le')
-
-        def av_pair(av_id, value):
-            return struct.pack('<HH', av_id, len(value)) + value
-
-        # Windows FILETIME: 100-ns intervals since 1601-01-01
-        filetime = (int(__import__('time').time()) + 11644473600) * 10_000_000
-
-        target_info = (
-            av_pair(0x0002, domain)                          # MsvAvNbDomainName
-            + av_pair(0x0001, hostname)                        # MsvAvNbComputerName
-            + av_pair(0x0004, domain)                          # MsvAvDnsDomainName
-            + av_pair(0x0003, hostname)                        # MsvAvDnsComputerName
-            + av_pair(0x0007, struct.pack('<Q', filetime))     # MsvAvTimestamp
-            + av_pair(0x0006, struct.pack('<I', 0x00000002))   # MsvAvFlags (MIC present)
-            + struct.pack('<HH', 0, 0)                         # MsvAvEOL
-        )
-
-        # target_name = server NetBIOS name (TARGET_TYPE_SERVER)
-        target_name = hostname
-
-        # Flags matching a typical Windows Server 2019 NTLM challenge
-        flags = (
-            0x00000001 |   # NTLMSSP_NEGOTIATE_UNICODE
-            0x00000004 |   # NTLMSSP_REQUEST_TARGET
-            0x00000010 |   # NTLMSSP_NEGOTIATE_SIGN
-            0x00000020 |   # NTLMSSP_NEGOTIATE_SEAL
-            0x00000200 |   # NTLMSSP_NEGOTIATE_NTLM
-            0x00008000 |   # NTLMSSP_NEGOTIATE_ALWAYS_SIGN
-            0x00020000 |   # NTLMSSP_TARGET_TYPE_SERVER
-            0x00080000 |   # NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY
-            0x00800000 |   # NTLMSSP_NEGOTIATE_TARGET_INFO
-            0x02000000 |   # NTLMSSP_NEGOTIATE_VERSION
-            0x20000000 |   # NTLMSSP_NEGOTIATE_128
-            0x40000000 |   # NTLMSSP_NEGOTIATE_KEY_EXCH
-            0x80000000     # NTLMSSP_NEGOTIATE_56
-        )
-
-        # Fixed header is always 56 bytes (incl. Version)
-        target_name_offset = 56
-        target_info_offset = target_name_offset + len(target_name)
-
-        # Version: Windows Server 2019 (10.0 build 17763), NTLMRevisionCurrent=0x0f
-        major, minor, build = self.os_version
-        version = struct.pack('<BBHBBBB', major, minor, build, 0, 0, 0, 0x0f)
-
-        return (
-            b'NTLMSSP\x00'
-            + struct.pack('<I', 2)
-            + struct.pack('<HHI', len(target_name), len(target_name), target_name_offset)
-            + struct.pack('<I', flags)
-            + self.ntlm_challenge
-            + b'\x00' * 8  # Reserved
-            + struct.pack('<HHI', len(target_info), len(target_info), target_info_offset)
-            + version
-            + target_name
-            + target_info
-        )
+    def _build_ntlm_challenge(self, negotiate):
+        """NTLM CHALLENGE with this host's names and Windows version."""
+        return build_ntlm_type2(self.ntlm_challenge, self.config['hostname'], self.config['domain'],
+                                self.os_version, negotiate)
 
     def _build_spnego_neg_token_resp(self, ntlm_msg):
         """Wrap an NTLM message in a SPNEGO NegTokenResp."""
@@ -351,7 +257,7 @@ class RdpProtocol(BaseProtocol):
             _SPNEGO_OID = b'\x06\x06\x2b\x06\x01\x05\x05\x02'
             is_spnego = _SPNEGO_OID in data[:idx]
 
-            challenge = self._build_ntlm_challenge()
+            challenge = self._build_ntlm_challenge(ntlm_data)
             if is_spnego:
                 self.transport.write(self._wrap_credssp(challenge))
             else:
@@ -387,57 +293,31 @@ class RdpHoneypot(BaseHoneypot):
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
 
-        self.key_path  = Path(config.get("key")         or "trapster/data/ssl/rdp/key.pem")
-        self.cert_path = Path(config.get("certificate") or "trapster/data/ssl/rdp/certificate.pem")
-        self.generate_certificate(config)
-
-        config["key_path"]  = str(self.key_path)
-        config["cert_path"] = str(self.cert_path)
-
-        self.handler = lambda: RdpProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
-
-    def generate_certificate(self, config):
-        '''
-        Use the configured key/certificate files when both already exist.
-        Otherwise generate a self-signed pair (and write it to those paths).
-        '''
-        if _has_content(self.key_path) and _has_content(self.cert_path):
-            return
-
-        self.key_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cert_path.parent.mkdir(parents=True, exist_ok=True)
-
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-
-        with open(self.key_path, "wb") as f:
-            f.write(key.private_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PrivateFormat.TraditionalOpenSSL,
-                encryption_algorithm=serialization.NoEncryption(),
-            ))
-
-        subject = issuer = x509.Name([
-            x509.NameAttribute(NameOID.COMMON_NAME, config.get('ntlm_hostname', 'WIN-RDP')),
-        ])
-
-        cert = (
-            x509.CertificateBuilder()
-            .subject_name(subject)
-            .issuer_name(issuer)
-            .public_key(key.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(datetime.datetime.now(datetime.timezone.utc))
-            .not_valid_after(
-                datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=3650)
-            )
-            .add_extension(
+        # Windows' self-signed RDP certificate: computer name (FQDN when domain-joined),
+        # valid 6 months and renewed by Windows before it expires
+        # Same host/domain as the other services (global "hostname"/"domain")
+        config['hostname'] = hostname = config.get('hostname') or 'WIN-RDP'
+        config['domain'] = domain = config.get('domain') or 'WORKGROUP'
+        cn = f"{hostname}.{domain}" if "." in domain else hostname
+        user_supplied = bool(config.get("key") or config.get("certificate"))
+        paths = ensure_self_signed(
+            config.get("key") or "trapster/data/ssl/rdp/key.pem",
+            config.get("certificate") or "trapster/data/ssl/rdp/certificate.pem",
+            cn,
+            days=183,
+            age_days=(1, 150),
+            renew_within_days=None if user_supplied else 30,
+            extensions=[
                 x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),
-                critical=False,
-            )
-            .sign(key, hashes.SHA256(), default_backend())
+                x509.KeyUsage(
+                    digital_signature=False, content_commitment=False, key_encipherment=True,
+                    data_encipherment=True, key_agreement=False, key_cert_sign=False,
+                    crl_sign=False, encipher_only=False, decipher_only=False,
+                ),
+            ],
+            serial_bytes=16,
         )
+        # Windows Server 2019 and older negotiate RDP over TLS 1.2 at most
+        tls = server_context(paths[1], paths[0], max_tls12=True) if paths else None
 
-        with open(self.cert_path, "wb") as f:
-            f.write(cert.public_bytes(serialization.Encoding.PEM))
+        self.handler = self.factory(RdpProtocol, config=config, tls=tls)

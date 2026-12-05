@@ -1,15 +1,115 @@
 name: default_apache
-description: Default Apache server
+description: Apache 2.4 default site of Ubuntu 20.04 (apt install apache2), captured from ubuntu:20.04
+
+vars:
+  # index.html is written at install time: Last-Modified and ETag (size-mtime in microseconds,
+  # Apache's default FileETag MTime Size) follow one install time per deployment
+  index_mtime_us: '{{ seeded_int("index", now - 400 * 86400, now - 20 * 86400) * 1000000 + seeded_int("index_us", 0, 999999) }}'
+
 headers:
   Server: Apache/2.4.41 (Ubuntu)
-  Content-Type: text/html; charset=utf-8
 
+# Apache sends reason phrases: every response sets one
+
+# &name / *name are plain YAML anchors: a header block written once and reused
 endpoints:
-  - "/":
+  - "/(index\\.html)?":
     - method: GET
       status_code: 200
       file: index.html
+      reason: OK
+      headers: &page_headers
+        Last-Modified: '{{ http_date(vars.index_mtime_us | int // 1000000) }}'
+        ETag: '"2aa6-{{ "%x" | format(vars.index_mtime_us | int) }}"'
+        Accept-Ranges: bytes
+        Vary: Accept-Encoding
+        Content-Type: text/html
+    - {method: HEAD, status_code: 200, file: index.html, headers: *page_headers, reason: OK}
+    # the default handler serves static files to POST too
+    - {method: POST, status_code: 200, file: index.html, headers: *page_headers, reason: OK}
+  # Icons shipped in the apache2 package: same date and ETag on every Ubuntu 20.04 install
+  - "/icons/ubuntu-logo\\.png":
+    - method: GET
+      status_code: 200
+      file: ubuntu-logo.png
+      reason: OK
+      headers: &logo_headers
+        Last-Modified: Wed, 02 Apr 2025 18:34:29 GMT
+        ETag: '"d0a-631cfe74f7740"'
+        Accept-Ranges: bytes
+        Content-Type: image/png
+    - {method: HEAD, status_code: 200, file: ubuntu-logo.png, headers: *logo_headers, reason: OK}
+  - "/icons/openlogo-75\\.png":
+    - method: GET
+      status_code: 200
+      file: openlogo-75.png
+      reason: OK
+      headers: &openlogo_headers
+        Last-Modified: Wed, 02 Apr 2025 18:34:29 GMT
+        ETag: '"11d6-631cfe74f7740"'
+        Accept-Ranges: bytes
+        Content-Type: image/png
+    - {method: HEAD, status_code: 200, file: openlogo-75.png, headers: *openlogo_headers, reason: OK}
+  # A path above the document root: 400
+  - "/\\.\\.(/.*)?":
+    - method: GET
+      status_code: 400
+      file: 400.html
+      headers: &error_headers
+        Content-Type: text/html; charset=iso-8859-1
+      reason: Bad Request
+    - {method: HEAD, status_code: 400, file: 400.html, headers: *error_headers, reason: Bad Request}
+    - {method: POST, status_code: 400, file: 400.html, headers: *error_headers, reason: Bad Request}
+  # "OPTIONS *": 200, nothing but Content-Length
+  - "\\*":
+    - {method: OPTIONS, status_code: 200, content: '', reason: OK}
+  # Ubuntu denies /server-status to remote clients, .ht* files and the /icons/ listing
+  - "/server-status|/\\.ht.*|/icons/":
+    - {method: GET, status_code: 403, file: 403.html, headers: *error_headers, reason: Forbidden}
+    - {method: HEAD, status_code: 403, file: 403.html, headers: *error_headers, reason: Forbidden}
+    - {method: POST, status_code: 403, file: 403.html, headers: *error_headers, reason: Forbidden}
+  - ".*":
+    - method: OPTIONS
+      status_code: 200
+      content: ''
+      reason: OK
+      headers:
+        Allow: OPTIONS,HEAD,GET,POST
+        Content-Type: text/html
+    - {method: HEAD, status_code: 404, file: 404.html, headers: *error_headers, reason: Not Found}
+    - method: PUT
+      status_code: 405
+      file: 405.html
+      headers: &allow_headers
+        Allow: OPTIONS,HEAD,GET,POST
+        Content-Type: text/html; charset=iso-8859-1
+      reason: Method Not Allowed
+    - {method: DELETE, status_code: 405, file: 405.html, headers: *allow_headers, reason: Method Not Allowed}
+    - {method: PATCH, status_code: 405, file: 405.html, headers: *allow_headers, reason: Method Not Allowed}
+    # TraceEnable Off (Ubuntu's security.conf): 405 with an empty Allow
+    - method: TRACE
+      status_code: 405
+      file: 405.html
+      headers:
+        Allow: ''
+        Content-Type: text/html; charset=iso-8859-1
+      reason: Method Not Allowed
 
 default:
   status_code: 404
   file: 404.html
+  headers: *error_headers
+  reason: Not Found
+
+errors:
+  "401":
+    file: 401.html
+    headers: *error_headers
+    reason: Unauthorized
+
+# Methods Apache doesn't know (or lowercase ones): 501
+unknown_method:
+  status_code: 501
+  file: 501.html
+  headers: *allow_headers
+  reason: Not Implemented

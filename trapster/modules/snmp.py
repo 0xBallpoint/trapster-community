@@ -56,9 +56,7 @@ class SnmpHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: SnmpUdpProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
+        self.handler = self.factory(SnmpUdpProtocol, config=config)
 
         self.handler_udp = SnmpUdpProtocol
 

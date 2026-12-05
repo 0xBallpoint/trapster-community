@@ -1,4 +1,6 @@
-from trapster.modules.base import BaseProtocol, BaseHoneypot
+from trapster.modules.base import BaseProtocol, BaseHoneypot, pam_fail_delay
+
+import asyncio
 
 # Telnet command definitions
 IAC  = b'\xff'  # Interpret as Command
@@ -184,11 +186,219 @@ class TelnetProtocol(BaseProtocol):
         self.transport.write(self._version["failure"])
         self.transport.close()
 
+class InetutilsTelnetProtocol(BaseProtocol):
+    """
+    GNU inetutils telnetd + login, as installed by Debian 12's "telnetd" package.
+    Captured from debian:12 with openbsd-inetd: the server negotiates in stages and waits for
+    every answer before the next one, so a client that never answers never gets a prompt.
+    """
+    # option numbers
+    BINARY, ECHO, SGA, STATUS, TM, TTYPE, NAWS, TSPEED, LFLOW, LINEMODE, XDISPLOC, AUTH, ENCRYPT, \
+        OLD_ENVIRON, NEW_ENVIRON = 0, 1, 3, 5, 6, 24, 31, 32, 33, 34, 35, 37, 38, 36, 39
+    STAGE1 = [(WILL, AUTH), (WILL, ENCRYPT), (DO, TTYPE), (DO, TSPEED), (DO, XDISPLOC), (DO, NEW_ENVIRON),
+              (DO, OLD_ENVIRON)]
+    SB_SEND = [TSPEED, XDISPLOC, NEW_ENVIRON, TTYPE]  # requested in this order, if the client agreed
+    STAGE3 = [(WILL, SGA), (DO, ECHO), (DO, LINEMODE), (DO, NAWS), (WILL, STATUS), (DO, LFLOW)]
+    KERNEL = "6.1.0-57-amd64"  # Debian 12's current kernel package
+    FAIL_DELAY = 3.0           # pam_faildelay in Debian's /etc/pam.d/login
+    MAX_TRIES = 5
+    LOGIN_TIMEOUT = 60
+    ptys = set()               # pts numbers in use, like a real host's
+
+    def __init__(self, config=None):
+        self.config = config or {}
+        self.protocol_name = "telnet"
+
+    def connection_made(self, transport):
+        self.transport = transport
+        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+        self.hostname = (self.config.get("hostname") or "debian").encode()
+        self.buffer = b""
+        self.answers = {}                         # (our verb, option) -> client agreed
+        self.pending = set(self.STAGE1)
+        self.pending_sb = set()
+        self.slc = None                           # client's LINEMODE SLC triplets
+        self.state = "negotiate"
+        self.line = b""
+        self.username = b""
+        self.tries = 0
+        self.tm_answered = False
+        self.timer = None
+        self.pty = None
+        self.send_options(self.STAGE1)
+
+    def connection_lost(self, exc):
+        if self.timer:
+            self.timer.cancel()
+        self.ptys.discard(self.pty)
+
+    def send_options(self, options):
+        self.transport.write(b"".join(IAC + verb + bytes([option]) for verb, option in options))
+
+    def data_received(self, data):
+        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+        self.buffer += data
+        text = b""
+        while self.buffer:
+            if self.buffer[0] != IAC[0]:
+                end = self.buffer.find(IAC)
+                end = len(self.buffer) if end < 0 else end
+                text, self.buffer = text + self.buffer[:end], self.buffer[end:]
+                continue
+            if len(self.buffer) < 2:
+                break
+            command = self.buffer[1:2]
+            if command == IAC:                    # escaped 0xFF
+                text, self.buffer = text + IAC, self.buffer[2:]
+            elif command in (WILL, WONT, DO, DONT):
+                if len(self.buffer) < 3:
+                    break
+                self.on_option(command, self.buffer[2])
+                self.buffer = self.buffer[3:]
+            elif command == SB:
+                end = self.buffer.find(IAC + SE)
+                if end < 0:
+                    break
+                self.on_subnegotiation(self.buffer[2:end])
+                self.buffer = self.buffer[end + 2:]
+            else:
+                self.buffer = self.buffer[2:]
+        if text and self.state in ("username", "password"):
+            self.on_text(text)
+
+    def on_option(self, command, option):
+        ours = {WILL: DO, WONT: DO, DO: WILL, DONT: WILL}[command]  # what we asked for
+        if (ours, option) not in self.answers:
+            self.answers[(ours, option)] = command in (WILL, DO)
+        if self.state == "negotiate":
+            self.pending.discard((ours, option))
+            if not self.pending:
+                requested = [o for o in self.SB_SEND if self.answers.get((DO, o))]
+                self.transport.write(b"".join(IAC + SB + bytes([o, 1]) + IAC + SE for o in requested))
+                self.pending_sb = set(requested)
+                self.state = "subnegotiate"
+                if not requested:
+                    self.stage3()
+        elif self.state == "stage3":
+            self.pending.discard((ours, option))
+            if not self.pending:
+                self.login_prompt()
+        elif (ours, option) == (DO, self.TM) and not self.tm_answered:
+            # answer to the DO TIMING-MARK sent with the prompt
+            self.tm_answered = True
+            if command == WILL:
+                self.transport.write(IAC + WONT + bytes([self.SGA]))
+            else:
+                self.transport.write(IAC + WILL + bytes([self.SGA]) + IAC + WILL + bytes([self.ECHO]))
+
+    def on_subnegotiation(self, payload):
+        if not payload:
+            return
+        if payload[0] == self.LINEMODE and payload[1:2] == b"\x03":
+            self.slc = payload[2:]
+        if self.state == "subnegotiate" and payload[1:2] == b"\x00":
+            if payload[0] == self.TTYPE:
+                self.logger.log(self.protocol_name + "." + self.logger.QUERY, self.transport,
+                                extra={"terminal": payload[2:].decode(errors="replace")})
+            self.pending_sb.discard(payload[0])
+            if not self.pending_sb:
+                self.stage3()
+
+    def stage3(self):
+        self.state = "stage3"
+        self.pending = set(self.STAGE3)
+        self.send_options(self.STAGE3)
+
+    def login_prompt(self):
+        linemode = self.answers.get((DO, self.LINEMODE))
+        out = b""
+        if linemode:
+            out += IAC + SB + bytes([self.LINEMODE, 1, 3]) + IAC + SE + b"\x00"
+        if self.answers.get((DO, self.LFLOW)):
+            out += IAC + SB + bytes([self.LFLOW, 3]) + IAC + SE + b"\x00"
+        if self.answers.get((DO, self.ECHO)):
+            out += IAC + DONT + bytes([self.ECHO])
+        out += IAC + WILL + bytes([self.ECHO])
+        if not linemode:
+            out += IAC + DO + bytes([self.TM])
+        out += IAC + DO + bytes([self.BINARY])
+        if linemode:
+            out += IAC + DONT + bytes([self.LINEMODE])
+            if self.slc:
+                # acknowledge every function the client supports
+                triplets = [self.slc[i:i + 3] for i in range(0, len(self.slc) - 2, 3)]
+                acked = b"".join(bytes([f, flags | 0x80, v]) for f, flags, v in triplets if flags & 3)
+                out += IAC + SB + bytes([self.LINEMODE, 3]) + acked + IAC + SE
+        self.pty = min(set(range(len(self.ptys) + 1)) - self.ptys)
+        self.ptys.add(self.pty)
+        out += b"\r\nLinux %s (%s) (pts/%d)\r\n\r\n" % (self.KERNEL.encode(), self.hostname, self.pty)
+        self.transport.write(out + self.hostname + b" login: ")
+        self.state = "username"
+        self.timer = asyncio.get_running_loop().call_later(self.LOGIN_TIMEOUT, self.timeout)
+
+    def timeout(self):
+        self.transport.write(b"\r\nLogin timed out after %d seconds.\r\n" % self.LOGIN_TIMEOUT)
+        self.transport.close()
+
+    def on_text(self, text):
+        i = 0
+        while i < len(text):
+            c = text[i:i + 1]
+            i += 1
+            if c in (b"\r", b"\n"):
+                if c == b"\r" and text[i:i + 1] in (b"\n", b"\x00"):
+                    i += 1
+                self.enter()
+                if self.state == "closed":
+                    return
+            elif c in (b"\x7f", b"\x08"):
+                if self.line:
+                    self.line = self.line[:-1]
+                    if self.echoing():
+                        self.transport.write(b"\x08 \x08")
+            else:
+                self.line += c
+                if self.echoing():
+                    self.transport.write(c)
+
+    def echoing(self):
+        # the server echoes the user name (login turns echo off for the password), unless the client refused
+        # (captured: a client refusing ECHO gets no echo for its first attempt only)
+        return self.state == "username" and (self.tries > 0 or self.answers.get((WILL, self.ECHO)) is not False)
+
+    def enter(self):
+        if self.state == "password" or self.echoing():
+            self.transport.write(b"\r\n")
+        line, self.line = self.line, b""
+        if self.state == "username":
+            self.username = line
+            self.transport.write(b"Password: ")
+            self.state = "password"
+        elif self.state == "password":
+            self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
+                            extra={"username": self.username.decode("utf-8", errors="replace"),
+                                   "password": line.decode("utf-8", errors="replace")})
+            self.tries += 1
+            self.state = "waiting"
+            asyncio.get_running_loop().call_later(pam_fail_delay(self.FAIL_DELAY), self.login_incorrect)
+
+    def login_incorrect(self):
+        if self.transport.is_closing():
+            return
+        self.transport.write(b"\r\nLogin incorrect\r\n")
+        if self.tries >= self.MAX_TRIES:
+            self.transport.write(b"Maximum number of tries exceeded (%d)\r\n" % self.MAX_TRIES)
+            self.state = "closed"
+            self.transport.close()
+            return
+        self.transport.write(self.hostname + b" login: ")
+        self.state = "username"
+
+
 class TelnetHoneypot(BaseHoneypot):
     service_name = "telnet"
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: TelnetProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
+        protocol = InetutilsTelnetProtocol if config.get("version") == "Debian 12 telnetd" else TelnetProtocol
+        self.handler = self.factory(protocol, config=config)

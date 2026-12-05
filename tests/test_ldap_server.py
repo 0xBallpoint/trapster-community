@@ -1,0 +1,38 @@
+
+import pytest
+
+from trapster.modules.ldap import LdapProtocol, windows_ber
+
+from .base import connect
+
+
+def make_protocol(**config):
+    return connect(LdapProtocol(config=config))
+
+
+def test_windows_ber_matches_domain_controller():
+    # anonymous bind response, as nmap's signature of a real DC
+    assert windows_ber(bytes.fromhex("300c02010161070a010004000400")) == \
+        bytes.fromhex("3084000000100201016184000000070a010004000400")
+
+
+def test_anonymous_bind_and_rootdse_are_identified_as_active_directory():
+    protocol, transport = make_protocol(hostname="DC01", domain="corp.local")
+    # nmap probes: LDAPv2 anonymous bind, then rootDSE search for (objectClass=*)
+    protocol.data_received(bytes.fromhex("300c020101600702010204008000"))
+    assert transport.write.call_args.args[0] == bytes.fromhex("3084000000100201016184000000070a010004000400")
+
+    protocol.data_received(bytes.fromhex(
+        "30840000002d020107638400000024040 00a01000a0100020100020164010100870b6f626a656374436c617373308400000000".replace(" ", "")))
+    entry = transport.write.call_args_list[1].args[0]
+    assert entry.startswith(b"0\x84\x00\x00") and b"dsServiceName1\x84\x00\x00\x00" in entry
+    assert b"CN=NTDS Settings,CN=DC01,CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,DC=corp,DC=local" in entry
+
+
+@pytest.mark.parametrize("level, value", [
+    ("Windows2008Domain", "3"), ("Windows2008R2Domain", "4"), ("Windows2012Domain", "5"),
+    ("Windows2012R2Domain", "6"), ("WinThreshold", "7"),
+])
+def test_functionality_level(level, value):
+    protocol, _ = make_protocol(level=level)
+    assert protocol.functionality_level == value

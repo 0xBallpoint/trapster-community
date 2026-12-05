@@ -1,140 +1,300 @@
 from trapster.modules.base import BaseProtocol, BaseHoneypot
+from trapster.libs.tls import StartTLS, ensure_files, make_cert, past_date, pem, server_context
 
+import datetime
+import itertools
+import logging
+import random
+import re
 import struct
-import os
+from pathlib import Path
 
-#TODO Switch paquet for clear text password  def auth_switch_request(self, seq_no):
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-class MysqlProtocol(BaseProtocol):
-    '''based on https://dev.mysql.com/doc/internals/en/mysql-packet.html'''
+DEFAULT_VERSION = "5.5.5-10.11.20-MariaDB"
 
-    # auth_plugin can be: 
-    # "mysql_native_password" : SHA-1 of password
-    # "mysql_clear_password" : clear password
+# Every family below was captured from the official docker image (default configuration).
+#   (product, first version, last version, capabilities low, charset, capabilities high,
+#    MariaDB extended capabilities, TLS)
+# Bit 0x0800 of the low capabilities is CLIENT_SSL; MariaDB clears bit 0 to tell its clients apart.
+FAMILIES = [
+    ("MariaDB", (5, 5),  (5, 5),   0xF7FF, 8,   0xA00F, 0x00, None),
+    ("MariaDB", (10, 0), (10, 1),  0xF7FF, 8,   0xA03F, 0x00, None),
+    ("MariaDB", (10, 2), (10, 3),  0xF7FE, 8,   0x81BF, 0x07, None),
+    ("MariaDB", (10, 4), (10, 4),  0xF7FE, 8,   0x81FF, 0x07, None),
+    ("MariaDB", (10, 5), (10, 5),  0xF7FE, 45,  0x81FF, 0x0F, None),
+    ("MariaDB", (10, 6), (11, 3),  0xF7FE, 45,  0x81FF, 0x1D, None),
+    ("MariaDB", (11, 4), (11, 4),  0xFFFE, 45,  0x81FF, 0x1D, "mariadb"),
+    ("MariaDB", (11, 5), (12, 1),  0xFFFE, 45,  0x81FF, 0x3D, "mariadb"),
+    ("MySQL",   (5, 5),  (5, 5),   0xF7FF, 8,   0x800F, 0x00, None),
+    ("MySQL",   (5, 6),  (5, 6),   0xF7FF, 8,   0x807F, 0x00, None),
+    ("MySQL",   (5, 7),  (5, 7),   0xFFFF, 8,   0xC1FF, 0x00, "mysql"),
+    ("MySQL",   (8, 0),  (9, 7),   0xFFFF, 255, 0xDFFF, 0x00, "mysql"),
+]
 
-    # some versions examples:
-    #     "5.6.4-m7-log",       # MySQL 5.6 (legacy, backward compat)
-    #     "5.7.44",              # MySQL 5.7
-    #     "8.0.40",              # MySQL 8.0
-    #     "8.4.3",               # MySQL 8.4
-    #     "10.6.20-MariaDB",     # MariaDB 10.6
-    #     "10.11.10-MariaDB",    # MariaDB 10.11
-    #     "11.4.4-MariaDB",      # MariaDB 11.4
+CLIENT_PROTOCOL_41 = 0x0200
+CLIENT_SSL = 0x0800
+CLIENT_CONNECT_WITH_DB = 0x0008
+CLIENT_PLUGIN_AUTH = 0x80000
+CLIENT_LENENC_CLIENT_DATA = 0x200000
 
-    def __init__(self, config=None):
+NATIVE = "mysql_native_password"
+SHA2 = "caching_sha2_password"
+SHA256 = "sha256_password"
+
+def major_minor(version):
+    """(major, minor) of a version string, past MariaDB's "5.5.5-" prefix; (0, 0) if there is none"""
+    match = re.match(r"(?:5\.5\.5-)?(\d+)\.(\d+)", version)
+    return tuple(map(int, match.groups())) if match else (0, 0)
+
+
+def distro_mariadb(version):
+    """MariaDB 10.4+ from distribution packages, without the suffix of the official docker images"""
+    return "MariaDB" in version and major_minor(version) >= (10, 4) \
+        and not re.search(r"ubu\d{4}|maria~|\+deb", version)
+
+
+def parse_version(version):
+    """
+    Return (version string to send, family) for a configured version, or None if no
+    captured family matches it. MariaDB 10.x is announced as "5.5.5-10.x", other
+    releases without that prefix: the prefix is added or removed accordingly.
+    """
+    bare = version[6:] if version.startswith("5.5.5-") else version
+    match = re.match(r"(\d+)\.(\d+)\.\d+", bare)
+    if not match:
+        return None
+    number = (int(match.group(1)), int(match.group(2)))
+    product = "MariaDB" if "mariadb" in bare.lower() else "MySQL"
+    for family in FAMILIES:
+        if family[0] == product and family[1] <= number <= family[2]:
+            sent = "5.5.5-" + bare if product == "MariaDB" and number[0] == 10 else bare
+            return sent, family
+    return None
+
+
+def mariadb_tls():
+    """
+    MariaDB >= 11.4 creates a new self-signed certificate at every start when none is
+    configured: CN=MariaDB Server, RSA 4096, 10 years, no extension. Kept in memory.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    cert, key = make_cert("MariaDB Server", key_size=4096, serial=1, not_before=now)
+    return server_context(pem(cert), pem(key))
+
+
+def mysql_tls(version, directory="trapster/data/ssl/mysql"):
+    """
+    MySQL >= 5.7 creates, once at data directory initialisation, a CA (serial 1) and a
+    server certificate (serial 2) named after its version. Kept on disk like the real
+    files, in a directory per version. Returns (key path, certificate chain path) or None.
+    """
+    directory = Path(directory) / version
+
+    def generate():
+        prefix = f"MySQL_Server_{version}_Auto_Generated_"
+        created = past_date(30, 700)
+        ca, ca_key = make_cert(prefix + "CA_Certificate", serial=1, not_before=created,
+                               extensions=[(x509.BasicConstraints(ca=True, path_length=None), True)])
+        cert, key = make_cert(prefix + "Server_Certificate", issuer=(ca, ca_key), serial=2, not_before=created,
+                              extensions=[(x509.BasicConstraints(ca=False, path_length=None), True)])
+        return key, [cert, ca]
+
+    return ensure_files(directory / "server-key.pem", directory / "server-cert.pem", generate)
+
+
+def mysql_rsa_key(version, directory="trapster/data/ssl/mysql"):
+    """RSA key pair of caching_sha2_password / sha256_password, created with the data directory."""
+    path = Path(directory) / version / "private_key.pem"
+    try:
+        return serialization.load_pem_private_key(path.read_bytes(), password=None)
+    except (OSError, ValueError):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(pem(key))
+        except OSError:
+            pass
+        return key
+
+
+class MysqlProtocol(StartTLS, BaseProtocol):
+    '''based on https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_connection_phase.html'''
+
+    # Thread ids are sequential on a real server, starting low after its last restart
+    connection_ids = itertools.count(random.randint(20, 5000))
+
+    def __init__(self, config=None, family=None, tls=None, rsa_key=None):
         self.config = config or {}
-        self.config.setdefault("version", "8.4.3")
-        self.config.setdefault("auth_plugin", "mysql_native_password")
         self.protocol_name = "mysql"
-        self.protocol_version = b'\x0a'
+        if family is None:
+            self.config["version"], family = parse_version(self.config.get("version") or DEFAULT_VERSION) \
+                or parse_version(DEFAULT_VERSION)
+        self.family = family
+        self.tls = tls
+        self.rsa_key = rsa_key
+        self.mysql = family[0] == "MySQL"
+        self.auth_plugin = self.config.get("auth_plugin") or (SHA2 if self.mysql and family[1] >= (8, 0) else NATIVE)
 
     def connection_made(self, transport):
         self.transport = transport
-
+        self.state = "handshake"
+        self.encrypted = False
+        self.username = ""
+        self.password = None
         self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
-
-        # send initial handshake
+        self.scramble = self.new_scramble()
         self.transport.write(self.build_packet(self.initial_handshake(), 0))
-        
-    def data_received(self, data):    
+
+    def new_scramble(self):
+        if self.mysql and self.family[1] >= (5, 7):
+            # MySQL >= 5.7: any 7-bit character except NUL and '$'
+            return bytes(random.choice([c for c in range(1, 128) if c != 0x24]) for _ in range(20))
+        return bytes(random.randint(33, 126) for _ in range(20))
+
+    def data_received(self, data):
         self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+        if len(data) < 4:
+            return self.reject(1043, "08S01", "Bad handshake", 2)
+        seq, payload = data[3], data[4:4 + int.from_bytes(data[:3], "little")]
+        handler = getattr(self, "on_" + self.state, None)
+        if handler:
+            handler(seq, payload)
 
-        capability_flag = int.from_bytes(data[0x04:0x08], 'little')
+    def on_handshake(self, seq, payload):
+        caps = int.from_bytes(payload[:4].ljust(4, b"\x00"), "little")
 
-        #CLIENT_PROTOCOL_41
-        if not capability_flag & 0x00000200:
-            # If client version is less than 4.1
-            self.transport.write(b"Client does not support authentication protocol requested by server; consider upgrading MySQL client")
-            self.connection_lost(None)
+        if not caps & CLIENT_PROTOCOL_41:
+            # pre-4.1 client: the error has no SQL state
+            if self.mysql and self.family[1] == (5, 6):
+                return  # MySQL 5.6 keeps waiting
+            if self.mysql and self.family[1] >= (5, 7):
+                return self.reject(1043, None, "Bad handshake", seq + 1)
+            client = "MySQL" if self.mysql else "MariaDB"
+            return self.reject(1251, None, "Client does not support authentication protocol requested by "
+                               f"server; consider upgrading {client} client", seq + 1)
+
+        if len(payload) == 32 and caps & CLIENT_SSL and self.tls and not self.encrypted:
+            # SSLRequest: the handshake response follows inside TLS
+            self.encrypted = True
+            self.start_tls(self.tls)
             return
 
-        # ClIENT_SSL
-        if capability_flag & 0x00000800:
-            # client ask for SSL
-            self.connection_lost(None)
+        try:
+            end = payload.index(b"\x00", 32)
+            self.username = payload[32:end].decode(errors="backslashreplace")
+            p = end + 1
+            if caps & CLIENT_LENENC_CLIENT_DATA and payload[p] == 0xFC:
+                length, p = int.from_bytes(payload[p + 1:p + 3], "little"), p + 3
+            else:
+                length, p = payload[p], p + 1
+            auth, p = payload[p:p + length], p + length
+            if len(auth) != length:
+                raise ValueError
+            if caps & CLIENT_CONNECT_WITH_DB:
+                p = payload.index(b"\x00", p) + 1
+            client_plugin = None
+            if caps & CLIENT_PLUGIN_AUTH:
+                client_plugin = payload[p:].split(b"\x00")[0].decode(errors="replace") or None
+        except (ValueError, IndexError):
+            return self.reject(1043, "08S01", "Bad handshake", seq + 1)
+
+        self.details = payload[p:].decode(errors="backslashreplace")
+        self.plugin = self.auth_plugin
+        if client_plugin and (client_plugin != self.plugin or self.plugin == SHA256):
+            # Auth Switch Request with a new scramble
+            self.scramble = self.new_scramble()
+            self.state = "switch"
+            self.transport.write(self.build_packet(
+                b"\xfe" + self.plugin.encode() + b"\x00" + self.scramble + b"\x00", seq + 1))
             return
-     
-        max_size = int.from_bytes(data[0x08:0x0C], byteorder='little')
-        username_end = data.index(b'\x00', 0x24, max_size - 0x24)
-        username = data[0x24:username_end].decode(errors='backslashreplace')
+        self.check_auth(seq, auth)
 
-        password_len = data[username_end + 1]
-        using_password = "YES" if password_len > 0 else "NO"
+    def on_switch(self, seq, payload):
+        if self.plugin == SHA256 and payload == b"\x01":
+            return self.send_public_key(seq)
+        if self.plugin == SHA256 and self.encrypted:
+            return self.on_sha2_full(seq, payload)
+        if self.plugin == SHA256 and len(payload) == 256:
+            return self.on_sha2_rsa(seq, payload)
+        self.check_auth(seq, payload)
 
-        password_end = username_end + 2 + password_len
-        password = None
-        if password_len > 0:
-            # converted to printable hex for loggin
-            password = data[username_end + 2:password_end].hex()
-        
-        extra_details = data[password_end:].decode(errors='backslashreplace')
+    def send_public_key(self, seq):
+        self.state = "sha2_rsa"
+        pem = self.rsa_key.public_key().public_bytes(serialization.Encoding.PEM,
+                                                      serialization.PublicFormat.SubjectPublicKeyInfo)
+        self.transport.write(self.build_packet(b"\x01" + pem, seq + 1))
 
-        self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={'username':username, 'password':password, 'details':extra_details})
+    def check_auth(self, seq, auth):
+        if self.plugin == SHA2 and len(auth) == 32:
+            # fast authentication fails: ask for the password (perform_full_authentication)
+            self.password = auth.hex()
+            self.state = "sha2_full"
+            self.transport.write(self.build_packet(b"\x01\x04", seq + 1))
+            return
+        if self.plugin == "mysql_clear_password":
+            self.password = auth.rstrip(b"\x00").decode(errors="backslashreplace")
+        elif auth:
+            self.password = auth.hex()  # password hash, in hex
+        self.access_denied(seq + 1, bool(auth))
 
-        peer_ip, _ = self.transport.get_extra_info('peername')
+    def on_sha2_full(self, seq, payload):
+        if self.encrypted:
+            # inside TLS, the client sends its password in clear
+            self.password = payload.rstrip(b"\x00").decode(errors="backslashreplace")
+            return self.access_denied(seq + 1, True)
+        if payload == b"\x02":
+            return self.send_public_key(seq)  # request for the server RSA public key
+        self.on_sha2_rsa(seq, payload)
 
-        self.transport.write(
-            self.build_packet(
-                self.auth_failed("Access denied for user '{}'@'{}' (using password: {})".format(username, peer_ip, using_password)),
-                2
-            )
-        )
+    def on_sha2_rsa(self, seq, payload):
+        # password XOR scramble, encrypted with the RSA public key
+        try:
+            clear = self.rsa_key.decrypt(payload, padding.OAEP(mgf=padding.MGF1(hashes.SHA1()),
+                                                               algorithm=hashes.SHA1(), label=None))
+            clear = bytes(c ^ self.scramble[i % 20] for i, c in enumerate(clear))
+            self.password = clear.rstrip(b"\x00").decode(errors="backslashreplace")
+        except ValueError:
+            pass
+        self.access_denied(seq + 1, True)
+
+    def access_denied(self, seq, using_password):
+        self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
+                        extra={'username': self.username, 'password': self.password,
+                               'details': getattr(self, 'details', '')})
+        peer_ip = self.transport.get_extra_info('peername')[0]
+        self.reject(1045, "28000", f"Access denied for user '{self.username}'@'{peer_ip}' "
+                    f"(using password: {'YES' if using_password else 'NO'})", seq)
+
+    def reject(self, code, sql_state, message, seq):
+        '''ERR packet, then the server closes the connection'''
+        payload = b"\xff" + struct.pack("<H", code) + (b"#" + sql_state.encode() if sql_state else b"") + message.encode()
+        self.transport.write(self.build_packet(payload, seq))
+        self.state = "closed"
+        self.transport.close()
 
     def initial_handshake(self):
         # https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_connection_phase_packets_protocol_handshake_v10.html
-        
-        protocol_version = self.protocol_version
-        server_version = (self.config.get('version', '8.4.3') + '\x00').encode()
-        connection_id = os.urandom(4) # b'\x56\x0a\x00\x00'
-        auth_plugin_data_part_1 = os.urandom(8)
-        filler_1 = b'\x00'
-        capability_flag_1 = b'\xFF\xF7'
-        character_set = b'\x21' #utf8_general_ci
-        status_flags = b'\x02\x00'
-        capability_flag_2 = b'\xFF\x81'
-        auth_plugin_data_len = bytes([21]) # 20 bytes random data + \x00 for mysql_native_password
-        zeros = b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
-        auth_plugin_data_part_2 = os.urandom(12) + b'\x00'
-        auth_plugin = (self.config.get('auth_plugin', 'mysql_native_password') + '\x00').encode()
+        _, _, _, caps_low, charset, caps_high, mariadb_caps, _ = self.family
+        version = self.config["version"]
+        if distro_mariadb(version) and major_minor(version) < (11, 6):
+            # upstream's default charset before 11.6 is latin1: Debian and the docker images use utf8mb4
+            charset = 8
+        return (
+            b"\x0a" + self.config["version"].encode() + b"\x00"
+            + struct.pack("<I", next(self.connection_ids) & 0xFFFFFFFF)
+            + self.scramble[:8] + b"\x00"
+            + struct.pack("<HBHHB", caps_low, charset, 0x0002, caps_high, 21)
+            + b"\x00" * 6 + struct.pack("<I", mariadb_caps)
+            + self.scramble[8:] + b"\x00"
+            + self.auth_plugin.encode() + b"\x00"
+        )
 
-        packet = protocol_version + server_version + connection_id  + auth_plugin_data_part_1 + filler_1 + \
-            capability_flag_1 + character_set + status_flags + capability_flag_2 + \
-            auth_plugin_data_len + zeros + auth_plugin_data_part_2 + auth_plugin
-
-        return packet
-
-    def auth_failed(self, message:str):
-        '''
-        int<1>  header  [ff] header of the ERR packet
-        int<2>  error_code  error-code
-        if capabilities & CLIENT_PROTOCOL_41 {
-          string[1]     sql_state_marker    # marker of the SQL State
-          string[5]     sql_state   SQL State
-        }
-        string<EOF>     error_message   human readable error message
-        '''
-
-        error_packet = b'\xFF'  # Error Packet ID
-        error_code = b'\x15\x04'  # Error code 1045 (0x0415)
-        sql_state = bytes("#28000", 'utf-8')
-        message = message.encode()
-
-        packet = error_packet + error_code + sql_state + message
-        
-        return packet
-
-
-    def build_packet(self, payload, id):
-        '''
-        int<3>  payload_length  Length of the payload. The number of bytes in the packet beyond the initial 4 bytes that make up the packet header.
-        int<1>  sequence_id     Sequence ID
-        string<var>     payload     [len=payload_length] payload of the packet
-        '''
-        payload_length = struct.pack("<I", len(payload) )[:3]
-        sequence_id = struct.pack("<B", id)
-        packet = payload_length + sequence_id + payload
-
-        return packet
+    def build_packet(self, payload, seq):
+        '''3-byte payload length, 1-byte sequence id, payload'''
+        return struct.pack("<I", len(payload))[:3] + bytes([seq & 0xFF]) + payload
 
 
 class MysqlHoneypot(BaseHoneypot):
@@ -142,7 +302,25 @@ class MysqlHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr='0.0.0.0'):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: MysqlProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
-        self.handler.config['host'] = bindaddr
+        parsed = parse_version(config.get("version") or DEFAULT_VERSION)
+        if parsed is None:
+            logging.warning(f"mysql: unsupported version {config.get('version')!r}, using {DEFAULT_VERSION}")
+            parsed = parse_version(DEFAULT_VERSION)
+        config["version"], family = parsed
+
+        tls, rsa_key = None, None
+        number = re.match(r"\d+\.\d+\.\d+", config["version"]).group(0)
+        if family[7] == "mysql":
+            rsa_key = mysql_rsa_key(number)
+        if family[7]:
+            max_tls12 = family[1] == (5, 7)
+            if config.get("key") and config.get("certificate"):
+                # certificate installed by the administrator
+                tls = server_context(config["certificate"], config["key"], max_tls12)
+            elif family[7] == "mariadb":
+                tls = mariadb_tls()
+            else:
+                paths = mysql_tls(number)
+                tls = server_context(paths[1], paths[0], max_tls12) if paths else None
+
+        self.handler = self.factory(MysqlProtocol, config=config, family=family, tls=tls, rsa_key=rsa_key)

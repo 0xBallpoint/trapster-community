@@ -9,6 +9,31 @@ import random
 import os
 
 
+def windows_ber(data):
+    '''
+    Re-encode BER like Active Directory: every constructed element (SEQUENCE, SET,
+    LDAP operation) gets a 4-byte long-form length (84 xx xx xx xx), primitive values
+    keep their short length. pyasn1 always writes the shortest form, which no DC does.
+    '''
+    out, p = b"", 0
+    while p < len(data):
+        tag, first = data[p], data[p + 1]
+        header = 2
+        if first & 0x80:
+            header += first & 0x7F
+            length = int.from_bytes(data[p + 2:p + header], "big")
+        else:
+            length = first
+        value = data[p + header:p + header + length]
+        if tag & 0x20:
+            value = windows_ber(value)
+            out += bytes([tag]) + b"\x84" + len(value).to_bytes(4, "big") + value
+        else:
+            out += data[p:p + header] + value
+        p += header + length
+    return out
+
+
 class LdapProtocol(BaseProtocol):
 
     # DSID and version tag vary per Windows Server version
@@ -49,6 +74,11 @@ class LdapProtocol(BaseProtocol):
 
         level = self.config.get('level')
         self._dsid, self._vtag = self._dsid_map.get(level, self._dsid_map['WinThreshold'])
+        # Windows release of a DC at this functional level (NTLM Version field)
+        self._os_version = {
+            'Windows2008Domain': (6, 0, 6002), 'Windows2008R2Domain': (6, 1, 7601),
+            'Windows2012Domain': (6, 2, 9200), 'Windows2012R2Domain': (6, 3, 9600),
+        }.get(level, (10, 0, 17763))
         self._known_users = self._common_users
 
         self.functionality_level = self.get_functionality_level(self.config.get('level'))
@@ -200,7 +230,8 @@ class LdapProtocol(BaseProtocol):
             # Sicily Phase 1 uses resultCode=0 (success), unlike SASL which uses 14.
             # The Type 2 challenge goes in matchedDN (not serverSaslCreds).
             self._ntlm_challenge = os.urandom(8)
-            type2 = build_ntlm_type2(self._ntlm_challenge, self._hostname, self._fqdn, self._dc_parts)
+            negotiate = bytes(protocolOp['bindRequest']['authentication']['sicilyNegotiate'])
+            type2 = build_ntlm_type2(self._ntlm_challenge, self._hostname, self._fqdn, self._os_version, negotiate)
             msg['resultCode'] = 0   # success — Sicily Phase 1 convention
             msg['matchedDN'] = type2
             msg['diagnosticMessage'] = ''
@@ -228,7 +259,7 @@ class LdapProtocol(BaseProtocol):
             if ntlm and ntlm[8:12] == b'\x01\x00\x00\x00':
                 # NTLM Type 1 (Negotiate) — send Type 2 challenge
                 self._ntlm_challenge = os.urandom(8)
-                type2 = build_ntlm_type2(self._ntlm_challenge, self._hostname, self._fqdn, self._dc_parts)
+                type2 = build_ntlm_type2(self._ntlm_challenge, self._hostname, self._fqdn, self._os_version, ntlm)
                 msg['resultCode'] = 14  # saslBindInProgress
                 msg['matchedDN'] = ''
                 msg['diagnosticMessage'] = ''
@@ -345,8 +376,9 @@ class LdapProtocol(BaseProtocol):
             'Windows2012R2Domain',
             'WinThreshold', # Windows Server 2016
         ]
+        # msDS-Behavior-Version: 3 = 2008, 4 = 2008 R2, 5 = 2012, 6 = 2012 R2, 7 = 2016 and later
         try:
-            return str(identifier.index(value))
+            return str(identifier.index(value) + 3)
         except ValueError:
             return str(7) # default to 2016
 
@@ -436,8 +468,7 @@ class LdapProtocol(BaseProtocol):
 
     def send_response(self, response):
         try:
-            resp = ldapasn1.encoder.encode(response)
-            self.transport.write(resp)
+            self.transport.write(windows_ber(ldapasn1.encoder.encode(response)))
         except Exception:
             self.transport.close()
         
@@ -448,6 +479,4 @@ class LdapHoneypot(BaseHoneypot):
 
     def __init__(self, config, logger, bindaddr="0.0.0.0"):
         super().__init__(config, logger, bindaddr)
-        self.handler = lambda: LdapProtocol(config=config)
-        self.handler.logger = logger
-        self.handler.config = config
+        self.handler = self.factory(LdapProtocol, config=config)
