@@ -74,3 +74,18 @@ def test_rootdse_attribute_order_matches_domain_controller():
              b"domainControllerFunctionality"]
     positions = [entry.index(b"\x04" + bytes([len(n)]) + n) for n in names]
     assert positions == sorted(positions)
+
+
+def test_search_entry_and_done_in_one_write():
+    # impacket (netexec) decodes one recv(): a separate SearchResultDone shifts every later reply
+    from pyasn1.codec.ber import decoder
+
+    from trapster.libs import ldapasn1
+    protocol, transport = make_protocol(hostname="DC01", domain="corp.local")
+    protocol.data_received(search_rootdse("dnsHostName"))
+    assert transport.write.call_count == 1
+    data, ops = transport.write.call_args.args[0], []
+    while data:
+        message, data = decoder.decode(data, asn1Spec=ldapasn1.LDAPMessage())
+        ops.append(message["protocolOp"].getName())
+    assert ops == ["searchResEntry", "searchResDone"]

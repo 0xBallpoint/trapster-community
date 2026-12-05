@@ -153,8 +153,7 @@ class LdapProtocol(BaseProtocol):
                 responses, remaining = self.process_request(remaining)
             except Exception:
                 break
-            for response in responses:
-                self.send_response(response)
+            self.send_responses(responses)
 
     def process_request(self, request):
         # parse LDAP message; decoder returns (message, unconsumed_bytes)
@@ -470,11 +469,16 @@ class LdapProtocol(BaseProtocol):
         msg['diagnosticMessage'] = ''
         return msg
 
-    def send_response(self, response):
+    def send_responses(self, responses):
+        # The replies to one request in a single write, as a DC does (entry and
+        # done in one segment): impacket reads them with one recv()
         try:
-            self.transport.write(windows_ber(ldapasn1.encoder.encode(response)))
+            data = b"".join(windows_ber(ldapasn1.encoder.encode(response)) for response in responses)
         except Exception:
             self.transport.close()
+            return
+        if data:
+            self.transport.write(data)
         
 
 class LdapHoneypot(BaseHoneypot):
