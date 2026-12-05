@@ -178,7 +178,11 @@ class MysqlProtocol(StartTLS, BaseProtocol):
         return None
 
     def on_handshake(self, seq, payload):
-        caps = int.from_bytes(payload[:4].ljust(4, b"\x00"), "little")
+        # the server checks the packet header before reading the payload (netcat: "Got packets out of order")
+        expected = 2 if self.encrypted else 1
+        if seq != expected:
+            return self.reject(1156, "08S01", "Got packets out of order", expected)
+        caps =int.from_bytes(payload[:4].ljust(4, b"\x00"), "little")
 
         if not caps & CLIENT_PROTOCOL_41:
             # pre-4.1 client: the error has no SQL state
