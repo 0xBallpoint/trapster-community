@@ -75,6 +75,15 @@ async def test_one_login_event(honeypot_class, name, payloads, expected, tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_rsync_malformed_response_has_username_and_password(loop_errors):
+    logger = RecordingLogger()
+    async with serve(RsyncHoneypot, service_config("rsync"), logger) as (_, port):
+        await converse(port, [b"@RSYNCD: 31.0\n", b"Backup\n", b"rootonly\n"], greeting_wait=1.0)
+        await asyncio.sleep(0.2)
+    assert logger.logins() == [{"username": "rootonly", "password": ""}]
+
+
+@pytest.mark.asyncio
 async def test_dns_udp_query_is_one_event(loop_errors):
     logger = RecordingLogger()
     async with serve(DnsHoneypot, service_config("dns"), logger, udp=True) as (_, port):

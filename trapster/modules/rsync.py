@@ -68,7 +68,7 @@ class RsyncProtocol(BaseProtocol):
             if self.expected_auth:
                 auth_data = data.decode().strip().split(" ", 1)
                 if len(auth_data) != 2:
-                    self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={"username": auth_data})
+                    self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={"username": " ".join(auth_data), "password": ""})
                     self.transport.write(f"@ERROR: auth failed on module {self.requested_module}\n".encode())
                     return
 

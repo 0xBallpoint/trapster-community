@@ -120,6 +120,16 @@ The original Trapster event structure:
 }
 ```
 
+NTLM logins (RDP, LDAP, MSSQL) carry the user and its domain separately, and the
+password is the NetNTLM hash, ready for hashcat (mode 5600 for NetNTLMv2, 5500 for NetNTLMv1):
+```json
+"extra": {
+  "username": "alice",
+  "domain": "CORP",
+  "password": "alice::CORP:1122334455667788:0d5b...:0101..."
+}
+```
+
 #### `ecs`
 Elastic Common Schema format, with protocol details under `trapster.<protocol>.*`:
 ```json

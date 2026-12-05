@@ -74,7 +74,7 @@ def test_ldap_sicily_logs_hash():
     protocol.data_received(ldap_bind(1, ber(0x8a, b"NTLMSSP\x00\x01\x00\x00\x00" + bytes(24))))
     challenge = protocol._ntlm_challenge
     protocol.data_received(ldap_bind(2, ber(0x8b, authenticate(NT_V2))))
-    assert logged_extra(protocol) == [{"username": "CORP\\alice", "password": netntlm_hash(authenticate(NT_V2), challenge)}]
+    assert logged_extra(protocol) == [{"username": "alice", "domain": "CORP", "password": netntlm_hash(authenticate(NT_V2), challenge)}]
     assert challenge.hex() in logged_extra(protocol)[0]["password"]
 
 
@@ -101,5 +101,5 @@ def test_rdp_logs_hash():
     protocol, transport = connect(protocol)
     protocol.state = "NLA"
     protocol.data_received(authenticate(NT_V2))
-    assert logged_extra(protocol) == [{"username": "CORP\\alice",
+    assert logged_extra(protocol) == [{"username": "alice", "domain": "CORP",
                                        "password": netntlm_hash(authenticate(NT_V2), protocol.ntlm_challenge)}]

@@ -249,7 +249,7 @@ class LdapProtocol(BaseProtocol):
             username, domain = parse_ntlm_type3(ntlm_type3)
             ntlm_identity = f'{domain}\\{username}' if domain else username
             self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
-                            extra={'username': ntlm_identity,
+                            extra={'username': username, 'domain': domain,
                                    'password': netntlm_hash(ntlm_type3, self._ntlm_challenge)})
             msg['resultCode'] = 49
             msg['matchedDN'] = ''
@@ -277,7 +277,7 @@ class LdapProtocol(BaseProtocol):
                 username, domain = parse_ntlm_type3(ntlm)
                 ntlm_identity = f'{domain}\\{username}' if domain else username
                 self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
-                                extra={'username': ntlm_identity,
+                                extra={'username': username, 'domain': domain,
                                        'password': netntlm_hash(ntlm, self._ntlm_challenge)})
                 msg['resultCode'] = 49
                 msg['matchedDN'] = ''

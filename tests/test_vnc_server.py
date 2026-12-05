@@ -79,7 +79,9 @@ async def test_vnc_libvncserver_failure():
 
         login_calls = [c for c in test.logger.log.call_args_list if 'extra' in c[1]]
         assert len(login_calls) == 3
-        assert set(login_calls[0][1]['extra']) == {'response', 'challenge'}
+        extra = login_calls[0][1]['extra']
+        assert set(extra) == {'username', 'password', 'response', 'challenge'}
+        assert extra['password'] == f"{extra['response']}:{extra['challenge']}"  # hashcat -m 14000
     finally:
         await test.stop_server()
 

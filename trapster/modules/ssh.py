@@ -275,7 +275,8 @@ class SshProtocol(asyncssh.SSHServer, BaseProtocol):
         
         self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={
             "username":username, 
-            "key_type":key_type, 
+            "password": "",
+            "key_type":key_type,
             "key_data":key_data,
             "fingerprint": fingerprint
         })

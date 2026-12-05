@@ -273,7 +273,8 @@ class RdpProtocol(StartTLS, BaseProtocol):
                     self.protocol_name + '.' + self.logger.LOGIN,
                     self.transport,
                     extra={
-                        'username': f"{creds['domain']}\\{creds['username']}",
+                        'username': creds['username'],
+                        'domain': creds['domain'],
                         'password': creds['ntlm_hash'],
                     },
                 )

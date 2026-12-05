@@ -113,7 +113,9 @@ class VncProtocol(BaseProtocol):
         # VNC_ascii.hcchr (all 95 ascii characters transfomed for VNC) with 00:
         # 8646c626a666e6169656d636b676f60e8e4ece2eae6eee1e9e5e8242c222a262e2129252d232b272f20a8a4aca2aaa6aea1a9a5a0c8c4ccc2cac6cec1c9c840224a4547ab4d4fabc7edabadebe5cdc3c7c3474fcf43a449414e46406043e00
 
-        self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={'response': response.decode(), 'challenge': challenge.decode()})
+        self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={
+            'username': '', 'password': f'{response.decode()}:{challenge.decode()}',  # hashcat -m 14000
+            'response': response.decode(), 'challenge': challenge.decode()})
 
         result = struct.pack(">I", 1)  # SecurityResult: failed
         if self.minor >= 8:

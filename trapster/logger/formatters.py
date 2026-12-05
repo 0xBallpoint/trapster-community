@@ -106,9 +106,10 @@ class EcsFormatter:
         transport = self.PROTOCOL_TRANSPORT_MAP.get(protocol, None)
         extra = event.get("extra", {})
         username = extra.get("username")
+        domain = extra.get("domain")
         password = extra.get("password")
         protocol_extra = {
-            key: value for key, value in extra.items() if key not in {"username", "password"}
+            key: value for key, value in extra.items() if key not in {"username", "domain", "password"}
         }
 
         event_type = ["info"]
@@ -133,6 +134,7 @@ class EcsFormatter:
             "raw": event.get("data"),
             "login": {
                 "username": username,
+                "domain": domain,
                 "password": password,
             },
             protocol_key: protocol_extra,
@@ -170,7 +172,7 @@ class EcsFormatter:
             "source": {
                 "ip": event.get("src_ip"),
                 "port": event.get("src_port"),
-                "user": {"name": username},
+                "user": {"name": username, "domain": domain},
             },
             "destination": {
                 "ip": event.get("dst_ip"),
@@ -184,7 +186,7 @@ class EcsFormatter:
                 ),
                 "user": list(dict.fromkeys(user for user in [username] if user is not None)),
             },
-            "user": {"name": username},
+            "user": {"name": username, "domain": domain},
             "trapster": trapster_payload,
         }
 
