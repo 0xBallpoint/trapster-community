@@ -197,3 +197,92 @@ class StartTLS:
                 self.transport, self, ctx, server_side=True)
         except Exception:
             self.transport.close()
+
+
+class TLSServerProtocol(asyncio.Protocol):
+    """
+    Server-side TLS over memory BIOs, in place of create_server(ssl=...): when the
+    handshake fails, the TLS alert is sent before closing, as a TLS server does
+    (asyncio's own TLS layer closes without it). The wrapped protocol sees this
+    object as its transport, from the end of the handshake.
+    """
+
+    def __init__(self, protocol, ctx):
+        self.protocol = protocol
+        self.ctx = ctx
+        self.transport = None
+        self.tls = None
+        self.established = False
+
+    def connection_made(self, transport):
+        self.transport = transport
+        self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self.tls = self.ctx.wrap_bio(self.incoming, self.outgoing, server_side=True)
+
+    def data_received(self, data):
+        self.incoming.write(data)
+        if not self.established:
+            try:
+                self.tls.do_handshake()
+            except ssl.SSLWantReadError:
+                self._flush()
+                return
+            except ssl.SSLError:
+                self._flush()
+                self.transport.close()
+                return
+            self.established = True
+            self._flush()
+            self.protocol.connection_made(self)
+
+        clear, closed = b"", False
+        try:
+            while chunk := self.tls.read(65536):
+                clear += chunk
+            closed = True  # close_notify from the client
+        except ssl.SSLWantReadError:
+            pass
+        except ssl.SSLError:  # bad record: the alert goes out with the close
+            self._flush()
+            self.transport.close()
+        self._flush()
+        if clear:
+            self.protocol.data_received(clear)
+        if closed:
+            self.close()
+
+    def connection_lost(self, exc):
+        if self.established:
+            self.established = False
+            self.protocol.connection_lost(exc)
+
+    def _flush(self):
+        out = self.outgoing.read()
+        if out and not self.transport.is_closing():
+            self.transport.write(out)
+
+    # Transport API, for the wrapped protocol
+
+    def write(self, data):
+        if self.transport.is_closing():
+            return
+        self.tls.write(data)
+        self._flush()
+
+    def close(self):
+        if self.transport.is_closing():
+            return
+        try:
+            self.tls.unwrap()  # close_notify
+        except ssl.SSLError:
+            pass
+        self._flush()
+        self.transport.close()
+
+    def is_closing(self):
+        return self.transport.is_closing()
+
+    def get_extra_info(self, name, default=None):
+        if name == "ssl_object":
+            return self.tls
+        return self.transport.get_extra_info(name, default)

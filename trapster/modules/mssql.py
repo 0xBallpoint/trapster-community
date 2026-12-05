@@ -8,6 +8,9 @@ from trapster.modules.base import BaseHoneypot, BaseProtocol
 # PRELOGIN option tokens / ENCRYPTION values (MS-TDS 2.2.6.5)
 PL_VERSION = 0x00
 PL_ENCRYPTION = 0x01
+PL_INSTOPT = 0x02
+PL_THREADID = 0x03
+PL_MARS = 0x04
 PL_TERMINATOR = 0xFF
 ENCRYPT_OFF = 0x00
 ENCRYPT_ON = 0x01
@@ -109,24 +112,22 @@ class MssqlProtocol(BaseProtocol):
             # Unknown packet type
             self.transport.close()
 
-    def client_encryption(self, data):
-        """Return the ENCRYPTION option sent by the client in its PRELOGIN, if any."""
+    def client_options(self, data):
+        """Options of the client's PRELOGIN, as {token: value}."""
         payload = data[TDS_HEADER_LEN:]
+        options = {}
         pos = 0
-        try:
-            while pos < len(payload) and payload[pos] != PL_TERMINATOR:
-                token = payload[pos]
-                offset = int.from_bytes(payload[pos + 1:pos + 3], "big")
-                length = int.from_bytes(payload[pos + 3:pos + 5], "big")
-                if token == PL_ENCRYPTION and length >= 1:
-                    return payload[offset]
-                pos += 5
-        except IndexError:
-            pass
-        return None
+        while pos + 5 <= len(payload) and payload[pos] != PL_TERMINATOR:
+            token = payload[pos]
+            offset = int.from_bytes(payload[pos + 1:pos + 3], "big")
+            length = int.from_bytes(payload[pos + 3:pos + 5], "big")
+            options[token] = payload[offset:offset + length]
+            pos += 5
+        return options
 
     def pre_login(self, data):
-        client_enc = self.client_encryption(data)
+        options = self.client_options(data)
+        client_enc = options[PL_ENCRYPTION][0] if options.get(PL_ENCRYPTION) else None
 
         # Same negotiation table as a default SQL Server (Force Encryption = No)
         if client_enc == ENCRYPT_NOT_SUP:
@@ -136,14 +137,23 @@ class MssqlProtocol(BaseProtocol):
         else:
             server_enc = ENCRYPT_OFF
 
-        # PRELOGIN response: VERSION, ENCRYPTION, INSTOPT, THREADID (empty), MARS (off)
-        self.transport.write(
-            bytes.fromhex(
-                "0401002b00000100"
-                "00001a0006" "0100200001" "0200210001" "0300220000" "0400220001" "ff"
-                f"{self.version}0000{server_enc:02x}0000"
-            )
-        )
+        # VERSION, ENCRYPTION, INSTOPT, THREADID (empty), and MARS (off) when the client sent it
+        reply = [
+            (PL_VERSION, bytes.fromhex(self.version) + b"\x00\x00"),
+            (PL_ENCRYPTION, bytes([server_enc])),
+            (PL_INSTOPT, b"\x00"),
+            (PL_THREADID, b""),
+        ]
+        if PL_MARS in options:
+            reply.append((PL_MARS, b"\x00"))
+        offset = len(reply) * 5 + 1
+        table, values = b"", b""
+        for token, value in reply:
+            table += bytes([token]) + offset.to_bytes(2, "big") + len(value).to_bytes(2, "big")
+            offset += len(value)
+            values += value
+        payload = table + bytes([PL_TERMINATOR]) + values
+        self.transport.write(b"\x04\x01" + (len(payload) + TDS_HEADER_LEN).to_bytes(2, "big") + b"\x00\x00\x01\x00" + payload)
 
         if server_enc != ENCRYPT_NOT_SUP and self.start_tls():
             self.full_encryption = server_enc == ENCRYPT_ON
