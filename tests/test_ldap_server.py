@@ -42,3 +42,35 @@ def test_ldaps_events_are_named_ldaps():
     from trapster.modules.ldaps import LdapsProtocol
     protocol, _ = connect(LdapsProtocol(config={}))
     assert protocol.logger.log.call_args.args[0] == "ldaps." + protocol.logger.CONNECTION
+
+
+def search_rootdse(*attributes):
+    from .test_events import ber
+    request = (ber(0x04, b"") + ber(0x0a, b"\x00") + ber(0x0a, b"\x00") + ber(0x02, b"\x00") + ber(0x02, b"\x00")
+               + ber(0x01, b"\x00") + ber(0x87, b"objectClass")
+               + ber(0x30, b"".join(ber(0x04, name.encode()) for name in attributes)))
+    return ber(0x30, ber(0x02, b"\x02") + ber(0x63, request))
+
+
+@pytest.mark.parametrize("attributes, expected", [
+    ((), True),
+    (("*", "+", "namingContexts"), True),  # ldap3's get_info=ALL
+    (("FORESTFUNCTIONALITY",), True),
+    (("namingContexts",), False),
+])
+def test_rootdse_attribute_selection(attributes, expected):
+    protocol, transport = make_protocol(hostname="DC01", domain="corp.local")
+    protocol.data_received(search_rootdse(*attributes))
+    entry = transport.write.call_args_list[0].args[0]
+    assert (b"forestFunctionality" in entry) == expected
+    assert (b"namingContexts" in entry) == ("FORESTFUNCTIONALITY" not in attributes)
+
+
+def test_rootdse_attribute_order_matches_domain_controller():
+    protocol, transport = make_protocol(hostname="DC01", domain="corp.local")
+    protocol.data_received(search_rootdse())
+    entry = transport.write.call_args_list[0].args[0]
+    names = [b"currentTime", b"subschemaSubentry", b"dsServiceName", b"namingContexts", b"defaultNamingContext",
+             b"domainControllerFunctionality"]
+    positions = [entry.index(b"\x04" + bytes([len(n)]) + n) for n in names]
+    assert positions == sorted(positions)

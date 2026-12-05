@@ -7,8 +7,9 @@ import ssl
 import pytest
 
 from trapster.modules import LdapsHoneypot, MssqlHoneypot
+from trapster.modules.ldap import LdapProtocol
 
-from .base import HOST, RecordingLogger, converse, read_for, serve
+from .base import HOST, RecordingLogger, connect, converse, read_for, serve
 from .test_events import ldap_simple_bind
 from .test_robustness import service_config
 
@@ -35,7 +36,7 @@ LDAP_SEARCH_REQ = (
 )
 AD_ROOTDSE = re.compile(
     rb"^0\x84\0\0..\x02\x01.*dsServiceName1\x84\0\0\0.\x04.CN=NTDS\x20Settings,CN=([^,]+),CN=Servers,"
-    rb"CN=([^,]+),CN=Sites,CN=Configuration,DC=", re.S)
+    rb"CN=([^,]+),CN=Sites,CN=Configuration,DC=([^,]+),DC=([^,\x84]+)[01]\x84\0", re.S)
 
 
 def client_context():
@@ -92,3 +93,17 @@ async def test_ldaps_login_event(tmp_path, monkeypatch, loop_errors):
         await asyncio.sleep(0.2)
     assert reply.startswith(b"0\x84")
     assert logger.logins() == [{"username": "cn=admin,dc=corp", "password": "hunter2"}]
+
+
+# nmap 7.93 and earlier: the last DC= group runs to the last "0\x84\0" before a comma
+AD_ROOTDSE_793 = re.compile(
+    rb"^0\x84\0\0..\x02\x01.*dsServiceName1\x84\0\0\0.\x04.CN=NTDS\x20Settings,CN=([^,]+),CN=Servers,"
+    rb"CN=([^,]+),CN=Sites,CN=Configuration,DC=([^,]+),DC=([^,]+)0\x84\0", re.S)
+
+
+@pytest.mark.parametrize("signature", [AD_ROOTDSE_793, AD_ROOTDSE], ids=["nmap-7.93", "nmap-7.98"])
+def test_ldap_domain_as_nmap_reads_it(signature):
+    protocol, transport = connect(LdapProtocol(config={"hostname": "srv01", "domain": "corp.local"}))
+    protocol.data_received(LDAP_SEARCH_REQ)
+    match = signature.match(transport.write.call_args_list[0].args[0])
+    assert match and match.groups() == (b"srv01", b"Default-First-Site-Name", b"corp", b"local")

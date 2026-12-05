@@ -380,33 +380,12 @@ class LdapProtocol(BaseProtocol):
             return str(7) # default to 2016
 
     def searchresentry_response(self, attributes_search_values):
-        # default attribute list on Windows Server
+        # rootDSE attributes, in the order a Windows Server domain controller returns them
         dc_str = ','.join(f'DC={p}' for p in self._dc_parts)
         attributes_values = {
-            'domainFunctionality': self.functionality_level,
-            'forestFunctionality': self.functionality_level,
-            'domainControllerFunctionality': self.functionality_level,
-            'rootDomainNamingContext': dc_str,
-            'ldapServiceName': f"{self._fqdn}:{self._hostname}$@{self._fqdn.upper()}",
-            'isGlobalCatalogReady': 'TRUE',
-            'supportedSASLMechanisms': [
-                'GSSAPI', 'GSS-SPNEGO', 'EXTERNAL', 'DIGEST-MD5'
-            ],
-            'supportedLDAPVersion': [
-              '3', '2'
-            ],
-            'supportedLDAPPolicies': [
-                'MaxPoolThreads','MaxPercentDirSyncRequests','MaxDatagramRecv','MaxReceiveBuffer','InitRecvTimeout','MaxConnections','MaxConnIdleTime','MaxPageSize','MaxBatchReturnMessages','MaxQueryDuration','MaxDirSyncDuration','MaxTempTableSize','MaxResultSetSize','MinResultSets','MaxResultSetsPerConn','MaxNotificationPerConn','MaxValRange','MaxValRangeTransitive','ThreadMemoryLimit','SystemMemoryLimitPercent'
-            ],
-            'supportedControl': [
-                '1.2.840.113556.1.4.319','1.2.840.113556.1.4.801','1.2.840.113556.1.4.473','1.2.840.113556.1.4.528','1.2.840.113556.1.4.417','1.2.840.113556.1.4.619','1.2.840.113556.1.4.841','1.2.840.113556.1.4.529','1.2.840.113556.1.4.805','1.2.840.113556.1.4.521','1.2.840.113556.1.4.970','1.2.840.113556.1.4.1338','1.2.840.113556.1.4.474','1.2.840.113556.1.4.1339','1.2.840.113556.1.4.1340','1.2.840.113556.1.4.1413','2.16.840.1.113730.3.4.9','2.16.840.1.113730.3.4.10','1.2.840.113556.1.4.1504','1.2.840.113556.1.4.1852','1.2.840.113556.1.4.802','1.2.840.113556.1.4.1907','1.2.840.113556.1.4.1948','1.2.840.113556.1.4.1974','1.2.840.113556.1.4.1341','1.2.840.113556.1.4.2026','1.2.840.113556.1.4.2064','1.2.840.113556.1.4.2065','1.2.840.113556.1.4.2066','1.2.840.113556.1.4.2090','1.2.840.113556.1.4.2205','1.2.840.113556.1.4.2204','1.2.840.113556.1.4.2206','1.2.840.113556.1.4.2211','1.2.840.113556.1.4.2239','1.2.840.113556.1.4.2255','1.2.840.113556.1.4.2256','1.2.840.113556.1.4.2309','1.2.840.113556.1.4.2330','1.2.840.113556.1.4.2354'
-            ],
-            'supportedCapabilities' : [
-                '1.2.840.113556.1.4.800','1.2.840.113556.1.4.1670','1.2.840.113556.1.4.1791','1.2.840.113556.1.4.1935','1.2.840.113556.1.4.2080','1.2.840.113556.1.4.2237'
-            ],
+            'currentTime': datetime.now(UTC).strftime('%Y%m%d%H%M%S.0Z'),
             'subschemaSubentry' : f"CN=Aggregate,CN=Schema,CN=Configuration,{dc_str}",
-            'serverName' : f"CN={self._hostname},CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,{dc_str}",
-            'schemaNamingContext' : f"CN=Schema,CN=Configuration,{dc_str}",
+            'dsServiceName': f"CN=NTDS Settings,CN={self._hostname},CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,{dc_str}",
             'namingContexts' : [
                 dc_str,
                 f"CN=Configuration,{dc_str}",
@@ -414,20 +393,42 @@ class LdapProtocol(BaseProtocol):
                 f"DC=DomainDnsZones,{dc_str}",
                 f"DC=ForestDnsZones,{dc_str}",
             ],
-            'isSynchronized': 'TRUE',
-            'highestCommittedUSN': self._highest_committed_usn,
-            'dsServiceName': f"CN=NTDS Settings,CN={self._hostname},CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,{dc_str}",
-            'dnsHostName': f"{self._hostname}.{self._fqdn}",
             'defaultNamingContext': dc_str,
-            'currentTime': datetime.now(UTC).strftime('%Y%m%d%H%M%S.0Z'),
-            'configurationNamingContext': f"CN=Configuration,{dc_str}"
+            'rootDomainNamingContext': dc_str,
+            'configurationNamingContext': f"CN=Configuration,{dc_str}",
+            'schemaNamingContext' : f"CN=Schema,CN=Configuration,{dc_str}",
+            'serverName' : f"CN={self._hostname},CN=Servers,CN=Default-First-Site-Name,CN=Sites,CN=Configuration,{dc_str}",
+            'supportedControl': [
+                '1.2.840.113556.1.4.319','1.2.840.113556.1.4.801','1.2.840.113556.1.4.473','1.2.840.113556.1.4.528','1.2.840.113556.1.4.417','1.2.840.113556.1.4.619','1.2.840.113556.1.4.841','1.2.840.113556.1.4.529','1.2.840.113556.1.4.805','1.2.840.113556.1.4.521','1.2.840.113556.1.4.970','1.2.840.113556.1.4.1338','1.2.840.113556.1.4.474','1.2.840.113556.1.4.1339','1.2.840.113556.1.4.1340','1.2.840.113556.1.4.1413','2.16.840.1.113730.3.4.9','2.16.840.1.113730.3.4.10','1.2.840.113556.1.4.1504','1.2.840.113556.1.4.1852','1.2.840.113556.1.4.802','1.2.840.113556.1.4.1907','1.2.840.113556.1.4.1948','1.2.840.113556.1.4.1974','1.2.840.113556.1.4.1341','1.2.840.113556.1.4.2026','1.2.840.113556.1.4.2064','1.2.840.113556.1.4.2065','1.2.840.113556.1.4.2066','1.2.840.113556.1.4.2090','1.2.840.113556.1.4.2205','1.2.840.113556.1.4.2204','1.2.840.113556.1.4.2206','1.2.840.113556.1.4.2211','1.2.840.113556.1.4.2239','1.2.840.113556.1.4.2255','1.2.840.113556.1.4.2256','1.2.840.113556.1.4.2309','1.2.840.113556.1.4.2330','1.2.840.113556.1.4.2354'
+            ],
+            'supportedLDAPVersion': [
+              '3', '2'
+            ],
+            'supportedLDAPPolicies': [
+                'MaxPoolThreads','MaxPercentDirSyncRequests','MaxDatagramRecv','MaxReceiveBuffer','InitRecvTimeout','MaxConnections','MaxConnIdleTime','MaxPageSize','MaxBatchReturnMessages','MaxQueryDuration','MaxDirSyncDuration','MaxTempTableSize','MaxResultSetSize','MinResultSets','MaxResultSetsPerConn','MaxNotificationPerConn','MaxValRange','MaxValRangeTransitive','ThreadMemoryLimit','SystemMemoryLimitPercent'
+            ],
+            'highestCommittedUSN': self._highest_committed_usn,
+            'supportedSASLMechanisms': [
+                'GSSAPI', 'GSS-SPNEGO', 'EXTERNAL', 'DIGEST-MD5'
+            ],
+            'dnsHostName': f"{self._hostname}.{self._fqdn}",
+            'ldapServiceName': f"{self._fqdn}:{self._hostname}$@{self._fqdn.upper()}",
+            'supportedCapabilities' : [
+                '1.2.840.113556.1.4.800','1.2.840.113556.1.4.1670','1.2.840.113556.1.4.1791','1.2.840.113556.1.4.1935','1.2.840.113556.1.4.2080','1.2.840.113556.1.4.2237'
+            ],
+            'isSynchronized': 'TRUE',
+            'isGlobalCatalogReady': 'TRUE',
+            'domainFunctionality': self.functionality_level,
+            'forestFunctionality': self.functionality_level,
+            'domainControllerFunctionality': self.functionality_level,
         }
   
-        # Filter the dictionary based on search value
-        if attributes_search_values == []:
+        # No attribute list, or "*": every attribute. Attribute names are case-insensitive.
+        requested = {name.lower() for name in attributes_search_values}
+        if not requested or '*' in requested:
             filtered_values = attributes_values
         else:
-            filtered_values = {k: attributes_values[k] for k in attributes_search_values if k in attributes_values}
+            filtered_values = {k: v for k, v in attributes_values.items() if k.lower() in requested}
 
         # Create a list to hold PartialAttribute objects
         partial_attributes = []

@@ -13,6 +13,7 @@ PROTOCOL_RDP      = 0x00000000
 PROTOCOL_SSL      = 0x00000001
 PROTOCOL_HYBRID   = 0x00000002
 PROTOCOL_HYBRID_EX = 0x00000008
+HYBRID_REQUIRED_BY_SERVER = 0x00000005  # RDP_NEG_FAILURE code
 
 
 class RdpProtocol(StartTLS, BaseProtocol):
@@ -43,6 +44,8 @@ class RdpProtocol(StartTLS, BaseProtocol):
 
         # XP and early systems don't support NLA/TLS negotiation
         self._nla_supported = self._version_key not in ('winxp',)
+        # NLA required by default since Windows 8 / Server 2012
+        self._nla_required = self._version_key not in ('winxp', 'win7')
 
     def connection_made(self, transport):
         self.transport = transport
@@ -102,6 +105,13 @@ class RdpProtocol(StartTLS, BaseProtocol):
         neg_rsp = struct.pack('<BBHI', 0x02, flags, 8, selected_protocol) \
             if selected_protocol is not None else b''
 
+        return self._x224_cc(src_ref, neg_rsp)
+
+    def _build_neg_failure(self, src_ref, failure_code):
+        """X.224 Connection Confirm carrying an RDP Negotiation Failure (Type_RDP_NEG_FAILURE = 0x03)."""
+        return self._x224_cc(src_ref, struct.pack('<BBHI', 0x03, 0x00, 8, failure_code))
+
+    def _x224_cc(self, src_ref, neg_rsp):
         # X.224 CC: type(0xD0) + DST-REF(echoes client SRC-REF) + SRC-REF + CLASS + [neg_rsp]
         # Real Windows always sends SRC-REF 0x1234; nmap's fingerprint matches on this exact value.
         x224_body = b'\xd0' + src_ref + b'\x12\x34' + b'\x00' + neg_rsp
@@ -123,6 +133,13 @@ class RdpProtocol(StartTLS, BaseProtocol):
             self.transport,
             extra={'username': self.username, 'password': ''},
         )
+
+        if (requested_protocols is not None and self._nla_required
+                and not requested_protocols & (PROTOCOL_HYBRID | PROTOCOL_HYBRID_EX)):
+            # Client without CredSSP (TLS or standard RDP security only)
+            self.transport.write(self._build_neg_failure(src_ref, HYBRID_REQUIRED_BY_SERVER))
+            self.transport.close()
+            return
 
         # Select the best matching security protocol
         if requested_protocols is None or not self._nla_supported:
