@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import functools
+import inspect
 import ipaddress
 import json
 import logging
@@ -10,6 +11,7 @@ import re
 
 import asyncssh
 from asyncssh.compression import get_compression_algs
+from asyncssh.constants import MSG_KEXINIT
 from asyncssh.encryption import get_encryption_algs
 from asyncssh.kex import get_kex_algs
 from asyncssh.mac import get_mac_algs
@@ -237,7 +239,28 @@ class SshProtocol(asyncssh.SSHServer, BaseProtocol):
                 alg.encode() for alg in algs["hostkey"] if alg.encode() in available]
             extra = [alg.encode() for alg in algs["kex"] if alg in EXTRA_KEX]
             self.transport._get_extra_kex_algs = lambda: extra
+            if b"kex-strict-s-v00@openssh.com" not in extra:
+                self._disable_strict_kex()
         self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+
+    def _disable_strict_kex(self) -> None:
+        """
+        Strict KEX (Terrapin) applies only when both sides announce it. asyncssh turns it on as soon
+        as the client announces it, then resets its sequence numbers while the client does not:
+        OpenSSH stops on "Bad packet length". The client KEXINIT handler of this connection resets it.
+        """
+        handlers = dict(self.transport._packet_handlers)
+        process_kexinit = handlers[MSG_KEXINIT]
+
+        async def process_kexinit_without_strict_kex(conn, *args):
+            result = process_kexinit(conn, *args)
+            if inspect.isawaitable(result):
+                result = await result
+            conn._strict_kex = False
+            return result
+
+        handlers[MSG_KEXINIT] = process_kexinit_without_strict_kex
+        self.transport._packet_handlers = handlers
 
     def begin_auth(self, username: str) -> bool:
         self.failures = 0
