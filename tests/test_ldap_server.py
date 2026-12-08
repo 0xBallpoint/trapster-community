@@ -1,4 +1,6 @@
 
+import struct
+
 import pytest
 
 from trapster.modules.ldap import LdapProtocol, windows_ber
@@ -89,3 +91,53 @@ def test_search_entry_and_done_in_one_write():
         message, data = decoder.decode(data, asn1Spec=ldapasn1.LDAPMessage())
         ops.append(message["protocolOp"].getName())
     assert ops == ["searchResEntry", "searchResDone"]
+
+
+def ntlm_type3(username, nt_response):
+    """Minimal NTLM Authenticate (unicode): domain CORP, the given user and NT response."""
+    domain, user = "CORP".encode("utf-16-le"), username.encode("utf-16-le")
+    offset = 64
+    fields = b""
+    payload = b""
+    for value in (b"", nt_response, domain, user, b"", b""):  # LM, NT, domain, user, workstation, session key
+        fields += struct.pack("<HHI", len(value), len(value), offset + len(payload))
+        payload += value
+    return b"NTLMSSP\x00" + struct.pack("<I", 3) + fields + struct.pack("<I", 0x01) + payload
+
+
+def ntlm_bind(type3):
+    from pyasn1.codec.ber import encoder
+
+    from trapster.libs import ldapasn1
+    message = ldapasn1.LDAPMessage()
+    message["messageID"] = 2
+    bind = message["protocolOp"].setComponentByName("bindRequest").getComponent()
+    bind["version"] = 3
+    bind["name"] = ""
+    bind["authentication"]["sicilyResponse"] = type3
+    return encoder.encode(message)
+
+
+def bind_result(transport):
+    from pyasn1.codec.ber import decoder
+
+    from trapster.libs import ldapasn1
+    message, _ = decoder.decode(transport.write.call_args.args[0], asn1Spec=ldapasn1.LDAPMessage())
+    response = message["protocolOp"]["bindResponse"]
+    return int(response["resultCode"]), str(response["diagnosticMessage"])
+
+
+def test_anonymous_ntlm_bind_succeeds():
+    # netexec's signing check: an anonymous NTLM bind succeeds when signing isn't required
+    protocol, transport = make_protocol(hostname="DC01", domain="corp.local")
+    protocol.data_received(ntlm_bind(ntlm_type3("", b"")))
+    assert bind_result(transport) == (0, "")
+
+
+@pytest.mark.parametrize("username", [" ", "administrator", "nobody"])
+def test_failed_ntlm_bind_is_logon_failure(username):
+    # netexec's channel binding check expects data 52e for a failed NTLM bind
+    protocol, transport = make_protocol(hostname="DC01", domain="corp.local")
+    protocol.data_received(ntlm_bind(ntlm_type3(username, b"\x01" * 24)))
+    code, diagnostic = bind_result(transport)
+    assert code == 49 and ", data 52e, " in diagnostic

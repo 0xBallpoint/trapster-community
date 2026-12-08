@@ -6,7 +6,8 @@ from pyasn1.codec.ber import decoder
 from pyasn1.error import PyAsn1Error
 
 from trapster.libs import ldapasn1
-from trapster.libs.ntlm import build_ntlm_type2, extract_ntlm, netntlm_hash, parse_ntlm_type3, wrap_spnego
+from trapster.libs.ntlm import (build_ntlm_type2, extract_ntlm, netntlm_hash, ntlm_nt_response_len,
+                                parse_ntlm_type3, wrap_spnego)
 from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 
@@ -86,11 +87,9 @@ class LdapProtocol(BaseProtocol):
         self._highest_committed_usn = str(random.randint(40000, 200000))
         self._ntlm_challenge = None  # set when we issue a Type 2 challenge
 
-    def _ldap_bind_error_nt_status_hex(self, bind_name: str, ntlm_identity: str = '') -> str:
+    def _ldap_bind_error_nt_status_hex(self, bind_name: str) -> str:
         """Return LDAP bind subcode: bad DN (2030), unknown user (525), bad password (52e)."""
         candidate = (bind_name or '').strip()
-        if not candidate and ntlm_identity:
-            candidate = ntlm_identity.strip()
         if not candidate:
             return '2030'
 
@@ -132,8 +131,8 @@ class LdapProtocol(BaseProtocol):
             return '52e'
         return '525'
 
-    def _bind_diagnostic_message(self, bind_name: str, ntlm_identity: str = '') -> str:
-        data = self._ldap_bind_error_nt_status_hex(bind_name, ntlm_identity)
+    def _bind_diagnostic_message(self, bind_name: str, data: str = '') -> str:
+        data = data or self._ldap_bind_error_nt_status_hex(bind_name)
         return (
             f'80090308: LdapErr: {self._dsid}, comment: AcceptSecurityContext error, data {data}, {self._vtag}'
         )
@@ -244,15 +243,7 @@ class LdapProtocol(BaseProtocol):
 
         elif authentication == 'sicilyResponse':
             # Microsoft Sicily (NTLM) — Type 3: extract and log credentials
-            ntlm_type3 = bytes(protocolOp['bindRequest']['authentication']['sicilyResponse'])
-            username, domain = parse_ntlm_type3(ntlm_type3)
-            ntlm_identity = f'{domain}\\{username}' if domain else username
-            self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
-                            extra={'username': username, 'domain': domain,
-                                   'password': netntlm_hash(ntlm_type3, self._ntlm_challenge)})
-            msg['resultCode'] = 49
-            msg['matchedDN'] = ''
-            msg['diagnosticMessage'] = self._bind_diagnostic_message(bind_name, ntlm_identity)
+            self.ntlm_authenticate(bytes(protocolOp['bindRequest']['authentication']['sicilyResponse']), msg)
 
         elif authentication == 'sasl':
             try:
@@ -273,14 +264,7 @@ class LdapProtocol(BaseProtocol):
 
             elif ntlm and ntlm[8:12] == b'\x03\x00\x00\x00':
                 # NTLM Type 3 (Authenticate) — extract and log credentials
-                username, domain = parse_ntlm_type3(ntlm)
-                ntlm_identity = f'{domain}\\{username}' if domain else username
-                self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
-                                extra={'username': username, 'domain': domain,
-                                       'password': netntlm_hash(ntlm, self._ntlm_challenge)})
-                msg['resultCode'] = 49
-                msg['matchedDN'] = ''
-                msg['diagnosticMessage'] = self._bind_diagnostic_message(bind_name, ntlm_identity)
+                self.ntlm_authenticate(ntlm, msg)
 
             else:
                 msg['resultCode'] = 49
@@ -288,6 +272,22 @@ class LdapProtocol(BaseProtocol):
                 msg['diagnosticMessage'] = self._bind_diagnostic_message(bind_name)
 
         return msg
+
+    def ntlm_authenticate(self, type3, msg):
+        """NTLM Authenticate: an anonymous one succeeds, like an anonymous simple bind;
+        any other fails with the logon failure status, whether the user exists or not."""
+        username, domain = parse_ntlm_type3(type3)
+        msg['matchedDN'] = ''
+        if not username and ntlm_nt_response_len(type3) == 0:
+            self.logger.log(self.protocol_name + "." + self.logger.QUERY, self.transport, extra={'username': ''})
+            msg['resultCode'] = 0
+            msg['diagnosticMessage'] = ''
+            return
+        self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport,
+                        extra={'username': username, 'domain': domain,
+                               'password': netntlm_hash(type3, self._ntlm_challenge)})
+        msg['resultCode'] = 49
+        msg['diagnosticMessage'] = self._bind_diagnostic_message('', data='52e')
 
     # Attributes present on the RootDSE that a presence filter (attr=*) would match
     _ROOTDSE_ATTRIBUTES = frozenset([

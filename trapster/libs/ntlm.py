@@ -149,6 +149,14 @@ def parse_ntlm_type3(data):
         return '', ''
 
 
+def ntlm_nt_response_len(data):
+    """Length of the NT response of an NTLM Type 3 message, -1 if unparsable (0: anonymous)."""
+    try:
+        return struct.unpack_from('<H', data, 20)[0]
+    except struct.error:
+        return -1
+
+
 def netntlm_hash(data, challenge):
     """
     The crackable hash of an NTLM Type 3 (Authenticate) message answering `challenge`,
