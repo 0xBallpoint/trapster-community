@@ -192,11 +192,29 @@ class StartTLS:
         asyncio.get_running_loop().create_task(self._upgrade(ctx))
 
     async def _upgrade(self, ctx):
+        # The client's first message can come with its Finished, before start_tls() returns:
+        # held until self.transport is the TLS transport, else the reply would go out in clear
+        pending = _Pending(self)
         try:
             self.transport = await asyncio.get_running_loop().start_tls(
-                self.transport, self, ctx, server_side=True)
+                self.transport, pending, ctx, server_side=True)
         except Exception:
             self.transport.close()
+            return
+        self.transport.set_protocol(self)
+        for data in pending.data:
+            self.data_received(data)
+
+
+class _Pending(asyncio.Protocol):
+    """Holds what arrives during a StartTLS upgrade."""
+
+    def __init__(self, protocol):
+        self.data = []
+        self.connection_lost = protocol.connection_lost
+
+    def data_received(self, data):
+        self.data.append(data)
 
 
 class TLSServerProtocol(asyncio.Protocol):

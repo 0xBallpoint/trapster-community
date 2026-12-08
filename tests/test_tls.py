@@ -1,5 +1,8 @@
+import asyncio
+import contextlib
 import datetime
 import pathlib
+import ssl
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -75,6 +78,51 @@ def test_start_tls_without_context_closes():
     protocol.transport = MagicMock()
     protocol.start_tls(None)
     protocol.transport.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_start_tls_reply_to_data_sent_with_finished_is_encrypted():
+    # libpq sends its startup packet in the same flight as its Finished
+    class Echo(StartTLS, asyncio.Protocol):
+        def connection_made(self, transport):
+            self.transport = transport
+
+        def data_received(self, data):
+            if data == b"STARTTLS":
+                self.transport.write(b"S")
+                self.start_tls(ctx)
+            else:
+                self.transport.write(b"echo:" + data)
+
+    cert, key = make_cert("host")
+    ctx = server_context(pem(cert), pem(key))
+    server = await asyncio.get_running_loop().create_server(Echo, "127.0.0.1", 0)
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+    writer.write(b"STARTTLS")
+    assert await reader.readexactly(1) == b"S"
+
+    client = ssl.create_default_context()
+    client.check_hostname, client.verify_mode = False, ssl.CERT_NONE
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = client.wrap_bio(incoming, outgoing)
+    while True:
+        try:
+            tls.do_handshake()
+            break
+        except ssl.SSLWantReadError:
+            writer.write(outgoing.read())
+            incoming.write(await reader.read(65536))
+    tls.write(b"hello")
+    writer.write(outgoing.read())  # Finished and application data together
+
+    reply = b""
+    while not reply:
+        incoming.write(await asyncio.wait_for(reader.read(65536), 5))
+        with contextlib.suppress(ssl.SSLWantReadError):
+            reply = tls.read()
+    assert reply == b"echo:hello"
+    writer.close()
+    server.close()
 
 
 def subject(cert_path):
