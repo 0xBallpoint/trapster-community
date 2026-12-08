@@ -442,3 +442,23 @@ async def test_debian_welcome_and_prompt():
 def test_last_login_date_is_ctime():
     import datetime
     assert ssh_module.ctime(datetime.datetime(2026, 12, 3, 9, 5, 7)) == "Thu Dec  3 09:05:07 2026"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("port, version", [
+    (2226, "SSH-2.0-OpenSSH_7.6p1 Ubuntu-4ubuntu0.7"),
+    (2227, "SSH-2.0-OpenSSH_8.8"),
+    (2228, "SSH-2.0-OpenSSH_8.2p1-hpn14v11"),
+    (2229, "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u10"),
+])
+async def test_key_exchange_with_or_without_strict_kex(port, version):
+    """The client offers strict KEX (Terrapin): it applies only when the persona announces it too."""
+    test = SSHTest(SshHoneypot, {'port': port, 'version': version}, JsonLogger('trapster-1'))
+    await test.start_server()
+    try:
+        with pytest.raises(asyncssh.PermissionDenied):
+            await asyncio.wait_for(asyncssh.connect(
+                "127.0.0.1", port, username="root", password="wrong", known_hosts=None,
+                client_keys=None, agent_path=None, preferred_auth="password"), 10)
+    finally:
+        await test.stop_server()
