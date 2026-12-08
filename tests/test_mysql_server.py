@@ -120,6 +120,14 @@ def test_bad_handshake():
     transport.close.assert_called()
 
 
+def test_packets_out_of_order():
+    # captured from mariadb:10.11 with `printf 'adza\n' | nc`: the header announces sequence 0x61
+    protocol, transport = make_protocol("5.5.5-10.11.19-MariaDB-0+deb12u1")
+    protocol.data_received(b"adza\n")
+    assert written(transport)[1] == (1, b"\xff\x84\x04#08S01Got packets out of order")
+    transport.close.assert_called()
+
+
 def test_plugin_switch():
     protocol, transport = make_protocol("5.7.44")
     protocol.data_received(packet(handshake_response(b"root", os.urandom(32), b"caching_sha2_password"), 1))
