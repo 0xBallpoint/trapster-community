@@ -141,3 +141,29 @@ def test_failed_ntlm_bind_is_logon_failure(username):
     protocol.data_received(ntlm_bind(ntlm_type3(username, b"\x01" * 24)))
     code, diagnostic = bind_result(transport)
     assert code == 49 and ", data 52e, " in diagnostic
+
+
+def test_message_split_across_reads_is_answered_once_complete():
+    # a Kerberos bind or a large filter is larger than one TCP segment
+    protocol, transport = make_protocol(hostname="DC01", domain="corp.local")
+    for byte in search_rootdse("dnsHostName"):
+        protocol.data_received(bytes([byte]))
+    assert transport.write.call_count == 1
+    assert b"DC01.corp.local" in transport.write.call_args.args[0]
+
+
+def test_messages_in_one_read_are_all_answered():
+    protocol, transport = make_protocol(hostname="DC01", domain="corp.local")
+    first, second = search_rootdse("dnsHostName"), search_rootdse("defaultNamingContext")
+    protocol.data_received(first + second[:5])
+    protocol.data_received(second[5:])
+    assert transport.write.call_count == 2
+    assert b"DC=corp,DC=local" in transport.write.call_args_list[1].args[0]
+
+
+@pytest.mark.parametrize("data", [b"GET / HTTP/1.1\r\n\r\n", b"\x30\x84\x7f\xff\xff\xff"])
+def test_not_ldap_or_too_large_closes(data):
+    protocol, transport = make_protocol()
+    protocol.data_received(data)
+    transport.close.assert_called_once()
+    transport.write.assert_not_called()

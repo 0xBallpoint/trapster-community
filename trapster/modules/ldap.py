@@ -42,6 +42,32 @@ def windows_ber(data):
     return out
 
 
+# Active Directory's MaxReceiveBuffer default
+MAX_MESSAGE = 10485760
+
+
+def message_length(data):
+    """
+    Length of the LDAP message (a BER SEQUENCE) at the start of `data`, from its header;
+    None until the header is complete. ValueError if it isn't one, or is too large.
+    """
+    if len(data) < 2:
+        return None
+    if data[0] != 0x30:
+        raise ValueError("not an LDAPMessage")
+    if data[1] < 0x80:
+        return 2 + data[1]
+    size = data[1] & 0x7F
+    if not 1 <= size <= 4:
+        raise ValueError("unsupported length")
+    if len(data) < 2 + size:
+        return None
+    length = 2 + size + int.from_bytes(data[2:2 + size], "big")
+    if length > MAX_MESSAGE:
+        raise ValueError("message too large")
+    return length
+
+
 class LdapProtocol(BaseProtocol):
 
     # DSID and version tag vary per Windows Server version
@@ -145,24 +171,28 @@ class LdapProtocol(BaseProtocol):
 
     def connection_made(self, transport) -> None:
         self.transport = transport
+        self.buffer = b""
         self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
 
     def data_received(self, data):
         # process request
         self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
 
-        # A single TCP packet may contain multiple LDAP messages; process all of them
-        remaining = data
-        while remaining:
-            try:
-                responses, remaining = self.process_request(remaining)
-            except Exception:
-                break
-            self.send_responses(responses)
+        # A read can hold part of a message, or several: each is handled once complete
+        self.buffer += data
+        try:
+            while (length := message_length(self.buffer)) and len(self.buffer) >= length:
+                message, self.buffer = self.buffer[:length], self.buffer[length:]
+                try:
+                    responses = self.process_request(message)
+                except Exception:
+                    responses = []
+                self.send_responses(responses)
+        except ValueError:
+            self.transport.close()
 
     def process_request(self, request):
-        # parse LDAP message; decoder returns (message, unconsumed_bytes)
-        ldapMessage, remaining = decoder.decode(request, asn1Spec=ldapasn1.LDAPMessage())
+        ldapMessage, _ = decoder.decode(request, asn1Spec=ldapasn1.LDAPMessage())
 
         # dispatch message
         (response_ops, message_id) = self.dispatch(ldapMessage)
@@ -175,7 +205,7 @@ class LdapProtocol(BaseProtocol):
                 ldapResponse['protocolOp'].setComponentByType(response_op.getTagSet(), response_op)
                 ldapResponses.append(ldapResponse)
 
-        return ldapResponses, bytes(remaining)
+        return ldapResponses
 
 
     def dispatch(self, ldapMessage):
