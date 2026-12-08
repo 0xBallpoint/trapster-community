@@ -6,8 +6,14 @@ from pyasn1.codec.ber import decoder
 from pyasn1.error import PyAsn1Error
 
 from trapster.libs import ldapasn1
-from trapster.libs.ntlm import (build_ntlm_type2, extract_ntlm, netntlm_hash, ntlm_nt_response_len,
-                                parse_ntlm_type3, wrap_spnego)
+from trapster.libs.ntlm import (
+    build_ntlm_type2,
+    extract_ntlm,
+    netntlm_hash,
+    ntlm_nt_response_len,
+    parse_ntlm_type3,
+    wrap_spnego,
+)
 from trapster.modules.base import BaseHoneypot, BaseProtocol
 
 
