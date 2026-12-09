@@ -834,27 +834,25 @@ class HeaderCapitalizationMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
+MAX_BODY = 1024 * 1024
+
+
 class BodyLimitMiddleware:
-    """Keep the first `limit` bytes of a request body; the rest is read and dropped,
+    """Keep the first MAX_BODY bytes of a request body; the rest is read and dropped,
     so a client can't make the honeypot hold a body of any size in memory."""
 
-    def __init__(self, app, limit=1024 * 1024):
+    def __init__(self, app):
         self.app = app
-        self.limit = limit
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
         kept = 0
 
         async def limited_receive():
             nonlocal kept
             message = await receive()
             if message["type"] == "http.request":
-                body = message.get("body", b"")[:max(self.limit - kept, 0)]
-                kept += len(body)
-                message = {**message, "body": body}
+                message["body"] = message.get("body", b"")[:max(MAX_BODY - kept, 0)]
+                kept += len(message["body"])
             return message
 
         await self.app(scope, limited_receive, send)
