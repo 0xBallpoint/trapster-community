@@ -834,6 +834,30 @@ class HeaderCapitalizationMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
+MAX_BODY = 1024 * 1024
+
+
+class BodyLimitMiddleware:
+    """Keep the first MAX_BODY bytes of a request body; the rest is read and dropped,
+    so a client can't make the honeypot hold a body of any size in memory."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        kept = 0
+
+        async def limited_receive():
+            nonlocal kept
+            message = await receive()
+            if message["type"] == "http.request":
+                message["body"] = message.get("body", b"")[:max(MAX_BODY - kept, 0)]
+                kept += len(message["body"])
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
 class TrustedProxyMiddleware:
     """Resolve the real client address when a trusted reverse proxy fronts
     the service. For connections from a trusted peer the client IP is taken
@@ -973,7 +997,7 @@ class HttpHoneypot(BaseHoneypot):
             return await self.handler.handle_request(request)
 
         self.app = HeaderCapitalizationMiddleware(
-            TrustedProxyMiddleware(self.fastapi_app, self.trusted_proxies))
+            TrustedProxyMiddleware(BodyLimitMiddleware(self.fastapi_app), self.trusted_proxies))
         self._shutdown_event = asyncio.Event()
         return await super().start()
 
