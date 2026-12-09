@@ -152,12 +152,11 @@ class MysqlProtocol(StartTLS, BaseProtocol):
         self.auth_plugin = self.config.get("auth_plugin") or (SHA2 if self.mysql and family[1] >= (8, 0) else NATIVE)
 
     def connection_made(self, transport):
-        self.transport = transport
+        super().connection_made(transport)
         self.state = "handshake"
         self.encrypted = False
         self.username = ""
         self.password = None
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
         self.scramble = self.new_scramble()
         self.transport.write(self.build_packet(self.initial_handshake(), 0))
 
@@ -167,15 +166,18 @@ class MysqlProtocol(StartTLS, BaseProtocol):
             return bytes(random.choice([c for c in range(1, 128) if c != 0x24]) for _ in range(20))
         return bytes(random.randint(33, 126) for _ in range(20))
 
-    def data_received(self, data):
-        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
-        if len(data) < 4:
-            return self.reject(1043, "08S01", "Bad handshake", 2)
-        seq, payload = data[3], data[4:4 + int.from_bytes(data[:3], "little")]
+    def frame(self, buffer):
+        # 3-byte payload length, then the sequence number
+        if len(buffer) < 4:
+            return None
+        if self.state == "handshake" and buffer[3] != (2 if self.encrypted else 1):
+            return 4  # the server checks the header before reading the payload
+        return 4 + int.from_bytes(buffer[:3], "little")
+
+    def message_received(self, message):
         handler = getattr(self, "on_" + self.state, None)
         if handler:
-            handler(seq, payload)
-        return None
+            handler(message[3], message[4:])
 
     def on_handshake(self, seq, payload):
         # the server checks the packet header before reading the payload (netcat: "Got packets out of order")

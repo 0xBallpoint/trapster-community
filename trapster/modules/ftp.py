@@ -45,18 +45,15 @@ class FtpProtocol(BaseProtocol):
         self.fails = 0
 
     def connection_made(self, transport) -> None:
-        self.transport = transport
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+        super().connection_made(transport)
         self.transport.write(b'220 ' + bytes(self.config['banner'], "utf-8") + b'\r\n')
 
-    def data_received(self, data):
-        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+    def frame(self, buffer):
+        return buffer.find(b"\n") + 1 or None
 
-        for line in data.split(b"\n"):
-            if self.transport.is_closing():
-                return
-            cmd, _, arg = line.decode("utf-8", "replace").strip().partition(" ")
-            self.handle_command(cmd.upper(), arg)
+    def message_received(self, line):
+        cmd, _, arg = line.decode("utf-8", "replace").strip().partition(" ")
+        self.handle_command(cmd.upper(), arg)
 
     def handle_command(self, cmd, arg):
         if not cmd:

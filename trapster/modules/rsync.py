@@ -20,9 +20,7 @@ class RsyncProtocol(BaseProtocol):
         self.modules = self.config.get('modules')
 
     def connection_made(self, transport) -> None:
-        self.transport = transport
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
-        
+        super().connection_made(transport)
         # Set a timer to send greeting, based on ampirical data
         self.greeting_timer = asyncio.get_event_loop().call_later(
             random.uniform(0.4, 0.7), 
@@ -34,9 +32,10 @@ class RsyncProtocol(BaseProtocol):
         greeting = f"@RSYNCD: {self.config.get('version', '31.0')}"
         self.transport.write(greeting.encode() + b"\n")
 
-    def data_received(self, data):
-        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+    def frame(self, buffer):
+        return buffer.find(b"\n") + 1 or None
 
+    def message_received(self, data):
         if self.state == "greeting":
             if data.startswith(b"@RSYNCD: "):
                 ## Client sent version string (proper rsync client)
@@ -66,7 +65,7 @@ class RsyncProtocol(BaseProtocol):
 
             # Handle authentication response
             if self.expected_auth:
-                auth_data = data.decode().strip().split(" ", 1)
+                auth_data = data.decode('utf-8', errors='replace').strip().split(" ", 1)
                 if len(auth_data) != 2:
                     self.logger.log(self.protocol_name + "." + self.logger.LOGIN, self.transport, extra={"username": " ".join(auth_data), "password": ""})
                     self.transport.write(f"@ERROR: auth failed on module {self.requested_module}\n".encode())

@@ -47,10 +47,6 @@ class RdpProtocol(StartTLS, BaseProtocol):
         # NLA required by default since Windows 8 / Server 2012
         self._nla_required = self._version_key not in ('winxp', 'win7')
 
-    def connection_made(self, transport):
-        self.transport = transport
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
-
     def data_received(self, data):
         self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
 

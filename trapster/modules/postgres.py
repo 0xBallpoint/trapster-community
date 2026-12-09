@@ -59,28 +59,41 @@ class PostgresProtocol(StartTLS, BaseProtocol):
         self.auth = self.config.get("auth") or (SCRAM if int(self.version.split(".")[0]) >= 14 else MD5)
 
     def connection_made(self, transport):
-        self.transport = transport
+        super().connection_made(transport)
         self.state = "startup"
         self.encrypted = False
         self.username = ""
         self.password = None
         self.details = None
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
 
-    def data_received(self, data):
-        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+    def frame(self, buffer):
+        if self.state == "gss":
+            return len(buffer)  # the client's token, whatever it is: the server closes
+        if self.state == "startup":
+            # startup packets have no type byte: 4-byte length, itself included
+            if len(buffer) < 4:
+                return None
+            length = int.from_bytes(buffer[:4], "big")
+            if length < 8 or length > MAX_STARTUP_PACKET:
+                raise ValueError("invalid length of startup packet")  # only logged by the server
+            return length
+        # type byte, then a 4-byte length, itself included
+        if len(buffer) < 5:
+            return None
+        length = int.from_bytes(buffer[1:5], "big")
+        if length < 4:
+            raise ValueError("invalid message length")
+        return 1 + length
+
+    def message_received(self, message):
         handler = getattr(self, "on_" + self.state, None)
         if handler:
-            handler(data)
+            handler(message)
 
     # --- startup phase ---------------------------------------------------------
 
     def on_startup(self, data):
-        if len(data) < 8:
-            return self.close()
-        length, code = struct.unpack("!II", data[:8])
-        if length < 8 or length > MAX_STARTUP_PACKET:
-            return self.close()  # "invalid length of startup packet", only logged by the server
+        code = struct.unpack("!I", data[4:8])[0]
 
         if code == SSL_REQUEST and not self.encrypted:
             if self.tls:
@@ -107,7 +120,7 @@ class PostgresProtocol(StartTLS, BaseProtocol):
                                   self.startup_file, self.protocol_line, "ProcessStartupPacket")
             return self.close()
 
-        params = data[8:length].split(b"\x00")
+        params = data[8:].split(b"\x00")
         params = dict(zip(params[0::2], params[1::2], strict=False))
         self.startup = {k.decode(errors="backslashreplace"): v.decode(errors="backslashreplace") for k, v in params.items() if k}
         self.username = self.startup.get("user", "")
