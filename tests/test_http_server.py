@@ -173,3 +173,14 @@ async def test_reflected_form_field_is_escaped(tmp_path, loop_errors):
                                          body=b"username=%7B%7B7*7%7D%7D%22%3E%3Cscript%3E&password=x")
     assert status == 200
     assert b'value="{{7*7}}&#34;&gt;&lt;script&gt;"' in body and b'"><script>' not in body
+
+
+@pytest.mark.asyncio
+async def test_request_body_is_kept_up_to_1_mib(loop_errors):
+    # a client can't make the honeypot hold a body of any size: the rest is read and dropped
+    logger = RecordingLogger()
+    async with serve(HttpHoneypot, {"skin": "default_apache"}, logger) as (_, port):
+        status, _, _ = await raw_http(port, "POST / HTTP/1.1", body=b"username=admin&" + b"A" * (3 * 1024 * 1024))
+    assert status == 200
+    logged = bytes.fromhex(next(e["data"] for e in logger.events if e.get("data")))
+    assert len(logged) == 1024 * 1024 and logged.startswith(b"username=admin&")
