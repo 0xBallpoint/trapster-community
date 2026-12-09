@@ -65,3 +65,54 @@ async def test_dns_over_tcp_is_proxied(monkeypatch):
 
     events = [c.args[0] for c in logger.log.call_args_list]
     assert events.count("dns." + logger.QUERY) == 2 and "dns." + logger.DATA in events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upstream", ["answers", "nothing listening", "never answers"])
+async def test_dns_over_udp_proxy_releases_its_socket(monkeypatch, upstream):
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(dns_module, "RESOLVER_TIMEOUT", 0.3)
+
+    class Resolver(asyncio.DatagramProtocol):
+        def connection_made(self, transport):
+            self.transport = transport
+
+        def datagram_received(self, data, addr):
+            if upstream == "answers":
+                self.transport.sendto(data[:2] + b"answer", addr)
+
+    resolver, _ = await loop.create_datagram_endpoint(Resolver, local_addr=("127.0.0.1", 0))
+    resolver_port = resolver.get_extra_info("sockname")[1]
+    if upstream == "nothing listening":
+        resolver.close()  # the port answers ICMP port unreachable
+
+    endpoints = []
+    create_datagram_endpoint = loop.create_datagram_endpoint
+
+    async def to_fake_resolver(factory, remote_addr=None, **kw):
+        if not remote_addr or remote_addr[1] != 53:  # the honeypot's own server socket
+            return await create_datagram_endpoint(factory, remote_addr=remote_addr, **kw)
+        endpoint = await create_datagram_endpoint(factory, remote_addr=("127.0.0.1", resolver_port), **kw)
+        endpoints.append(endpoint[0])
+        return endpoint
+
+    monkeypatch.setattr(loop, "create_datagram_endpoint", to_fake_resolver)
+    test = BaseServerTest(DnsHoneypot, {"port": PORT}, MagicMock(JsonLogger("trapster-1")))
+    await test.start_server()
+    try:
+        replies = []
+
+        class Client(asyncio.DatagramProtocol):
+            def datagram_received(self, data, addr):
+                replies.append(data)
+
+        client, _ = await create_datagram_endpoint(Client, remote_addr=("127.0.0.1", PORT))
+        client.sendto(query(0x1234, "corp.local"))
+        await asyncio.sleep(0.6)
+        client.close()
+    finally:
+        await test.stop_server()
+        resolver.close()
+
+    assert len(endpoints) == 1 and endpoints[0].is_closing()
+    assert replies == ([b"\x12\x34answer"] if upstream == "answers" else [])
