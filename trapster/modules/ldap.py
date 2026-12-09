@@ -44,6 +44,8 @@ def windows_ber(data):
 
 class LdapProtocol(BaseProtocol):
 
+    max_message = 10 * 1024 * 1024  # Active Directory's MaxReceiveBuffer default
+
     # DSID and version tag vary per Windows Server version
     _dsid_map = {
         'Windows2008Domain':   ('DSID-0C09044E', 'v1db1'),
@@ -143,26 +145,30 @@ class LdapProtocol(BaseProtocol):
             f'80090308: LdapErr: {self._dsid}, comment: AcceptSecurityContext error, data {data}, {self._vtag}'
         )
 
-    def connection_made(self, transport) -> None:
-        self.transport = transport
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+    def frame(self, buffer):
+        """An LDAPMessage is a BER SEQUENCE: its length is in its header."""
+        if len(buffer) < 2:
+            return None
+        if buffer[0] != 0x30:
+            raise ValueError("not an LDAPMessage")
+        if buffer[1] < 0x80:
+            return 2 + buffer[1]
+        size = buffer[1] & 0x7F
+        if not 1 <= size <= 4:
+            raise ValueError("unsupported length")
+        if len(buffer) < 2 + size:
+            return None
+        return 2 + size + int.from_bytes(buffer[2:2 + size], "big")
 
-    def data_received(self, data):
-        # process request
-        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
-
-        # A single TCP packet may contain multiple LDAP messages; process all of them
-        remaining = data
-        while remaining:
-            try:
-                responses, remaining = self.process_request(remaining)
-            except Exception:
-                break
-            self.send_responses(responses)
+    def message_received(self, message):
+        try:
+            responses = self.process_request(message)
+        except Exception:
+            return
+        self.send_responses(responses)
 
     def process_request(self, request):
-        # parse LDAP message; decoder returns (message, unconsumed_bytes)
-        ldapMessage, remaining = decoder.decode(request, asn1Spec=ldapasn1.LDAPMessage())
+        ldapMessage, _ = decoder.decode(request, asn1Spec=ldapasn1.LDAPMessage())
 
         # dispatch message
         (response_ops, message_id) = self.dispatch(ldapMessage)
@@ -175,7 +181,7 @@ class LdapProtocol(BaseProtocol):
                 ldapResponse['protocolOp'].setComponentByType(response_op.getTagSet(), response_op)
                 ldapResponses.append(ldapResponse)
 
-        return ldapResponses, bytes(remaining)
+        return ldapResponses
 
 
     def dispatch(self, ldapMessage):
