@@ -3,7 +3,7 @@ import logging
 import struct
 
 from trapster.libs import dns
-from trapster.modules.base import BaseHoneypot, BaseProtocol, UdpTransporter
+from trapster.modules.base import BaseHoneypot, BaseProtocol, FramedProtocol, UdpTransporter
 
 
 class EchoClientProtocol(asyncio.DatagramProtocol):
@@ -71,37 +71,36 @@ class DnsUdpProtocol(BaseProtocol):
             transport.close()        
 
 
-class DnsTcpProtocol(BaseProtocol):
+class DnsTcpProtocol(FramedProtocol):
     """DNS over TCP: each message is preceded by its 2-byte length (RFC 1035 4.2.2)."""
+
+    max_message = 2 + 65535
+    log_reads = False  # one event per query, as over UDP
 
     def __init__(self, config=None):
         self.protocol_name = "dns"
         self.config = config or {}
         self.config.setdefault('target_dns', "127.0.0.1")
-        self.buffer = b""
         self.queue = asyncio.Queue()
         self.task = None
 
     def connection_made(self, transport) -> None:
-        self.transport = transport
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+        super().connection_made(transport)
         self.task = asyncio.get_running_loop().create_task(self.answer_queries())
 
-    def data_received(self, data):
-        self.buffer += data
-        while len(self.buffer) >= 2:
-            length = int.from_bytes(self.buffer[:2], "big")
-            if len(self.buffer) < 2 + length:
-                return None
-            message, self.buffer = self.buffer[2:2 + length], self.buffer[2 + length:]
-            try:
-                decoded_packet = dns.decode_dns_message(message)
-            except (ValueError, IndexError, struct.error):
-                return self.unrecognized_data(message)
-            self.logger.log(self.protocol_name + "." + self.logger.QUERY, self.transport,
-                            extra={"query": decoded_packet})
-            self.queue.put_nowait(message)
-        return None
+    def frame(self, buffer):
+        return 2 + int.from_bytes(buffer[:2], "big") if len(buffer) >= 2 else None
+
+    def message_received(self, message):
+        message = message[2:]
+        try:
+            decoded_packet = dns.decode_dns_message(message)
+        except (ValueError, IndexError, struct.error):
+            self.unrecognized_data(message)
+            return
+        self.logger.log(self.protocol_name + "." + self.logger.QUERY, self.transport,
+                        extra={"query": decoded_packet})
+        self.queue.put_nowait(message)
 
     async def answer_queries(self):
         """Forward the queries in order to the real resolver, over TCP too."""

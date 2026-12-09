@@ -3,7 +3,7 @@ import ssl
 
 from trapster.libs.ntlm import build_ntlm_type2, extract_ntlm, netntlm_hash, parse_ntlm_type3
 from trapster.libs.tls import ensure_self_signed, server_context
-from trapster.modules.base import BaseHoneypot, BaseProtocol
+from trapster.modules.base import BaseHoneypot, FramedProtocol
 
 # PRELOGIN option tokens / ENCRYPTION values (MS-TDS 2.2.6.5)
 PL_VERSION = 0x00
@@ -19,8 +19,11 @@ ENCRYPT_REQ = 0x03
 
 TDS_PRELOGIN = 0x12
 TDS_HEADER_LEN = 8
+TDS_TYPES = (0x01, 0x02, 0x03, 0x04, 0x06, 0x07, 0x0E, 0x10, 0x11, 0x12)
 
-class MssqlProtocol(BaseProtocol):
+class MssqlProtocol(FramedProtocol):
+
+    max_message = 1024 * 1024  # with TLS, a whole read of records goes through at once
 
     def __init__(self, config=None, tls=None):
         self.protocol_name = "mssql"
@@ -50,51 +53,37 @@ class MssqlProtocol(BaseProtocol):
         self.ntlm_challenge = None
 
         # TLS-in-TDS state (a stock SQL Server always offers TLS for the login packet)
-        self.buffer = b""
         self.tls = None
         self.tls_in = None
         self.tls_out = None
         self.tls_state = None      # None | "handshake" | "established"
+        self.tls_buffer = b""      # TDS packets decrypted with full encryption
         self.full_encryption = False
 
-    def connection_made(self, transport):
-        self.transport = transport
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+    def raw_tls(self, buffer):
+        # LOGIN7 (or everything, with full encryption) arrives as raw TLS records, and some
+        # clients send their last handshake flight unwrapped, with the LOGIN7 record
+        return self.tls_state == "established" or (self.tls_state == "handshake" and buffer[0] in (0x14, 0x15, 0x17))
 
-    def data_received(self, data):
-        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
-        if len(data) < 1:
-            self.transport.close()
-            return
+    def frame(self, buffer):
+        if self.raw_tls(buffer):
+            return len(buffer)
+        if buffer[0] not in TDS_TYPES:
+            raise ValueError("not a TDS packet")  # e.g. a raw TLS ClientHello without PRELOGIN wrapping
+        if len(buffer) < TDS_HEADER_LEN:
+            return None
+        length = int.from_bytes(buffer[2:4], "big")
+        if length < TDS_HEADER_LEN:
+            raise ValueError("invalid TDS length")
+        return length
 
+    def message_received(self, message):
         if self.tls_state == "established":
-            # LOGIN7 (or everything, with full encryption) arrives as raw TLS records
-            self.tls_receive(data)
-            return
-
-        if self.tls_state == "handshake" and not self.buffer and data[0] in (0x14, 0x15, 0x17):
-            # Some clients send their last handshake flight unwrapped, with the LOGIN7 record
-            self.tls_handshake(data, wrap=False)
-            return
-
-        self.buffer += data
-        while len(self.buffer) >= TDS_HEADER_LEN:
-            length = int.from_bytes(self.buffer[2:4], "big")
-            if length < TDS_HEADER_LEN:
-                self.transport.close()
-                return
-            if len(self.buffer) < length:
-                return
-            packet, self.buffer = self.buffer[:length], self.buffer[length:]
-            self.handle_packet(packet)
-            if self.tls_state == "established" and self.buffer:
-                pending, self.buffer = self.buffer, b""
-                self.tls_receive(pending)
-                return
-
-        # Not a TDS packet (e.g. a raw TLS ClientHello without PRELOGIN wrapping)
-        if self.buffer and self.buffer[0] not in (0x01, 0x02, 0x03, 0x04, 0x06, 0x07, 0x0E, 0x10, 0x11, 0x12):
-            self.transport.close()
+            self.tls_receive(message)
+        elif self.raw_tls(message):
+            self.tls_handshake(message, wrap=False)
+        else:
+            self.handle_packet(message)
 
     def handle_packet(self, data):
         packet_type = data[0]
@@ -211,16 +200,19 @@ class MssqlProtocol(BaseProtocol):
             return
 
         if not self.full_encryption:
-            # ENCRYPT_OFF: only the LOGIN7 packet is encrypted, the rest is cleartext
+            # ENCRYPT_OFF: only the LOGIN7 packet is encrypted, the rest is cleartext,
+            # read with what follows
             self.tls_state = None
             self.tls = None
+            self.buffer = clear + self.buffer
+            return
 
-        self.buffer += clear
-        while len(self.buffer) >= TDS_HEADER_LEN:
-            length = int.from_bytes(self.buffer[2:4], "big")
-            if length < TDS_HEADER_LEN or len(self.buffer) < length:
+        self.tls_buffer += clear
+        while len(self.tls_buffer) >= TDS_HEADER_LEN:
+            length = int.from_bytes(self.tls_buffer[2:4], "big")
+            if length < TDS_HEADER_LEN or len(self.tls_buffer) < length:
                 break
-            packet, self.buffer = self.buffer[:length], self.buffer[length:]
+            packet, self.tls_buffer = self.tls_buffer[:length], self.tls_buffer[length:]
             self.handle_packet(packet)
 
     def send(self, data):

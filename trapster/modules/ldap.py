@@ -14,7 +14,7 @@ from trapster.libs.ntlm import (
     parse_ntlm_type3,
     wrap_spnego,
 )
-from trapster.modules.base import BaseHoneypot, BaseProtocol
+from trapster.modules.base import BaseHoneypot, FramedProtocol
 
 
 def windows_ber(data):
@@ -42,14 +42,10 @@ def windows_ber(data):
     return out
 
 
-# Active Directory's MaxReceiveBuffer default
-MAX_MESSAGE = 10485760
-
-
 def message_length(data):
     """
     Length of the LDAP message (a BER SEQUENCE) at the start of `data`, from its header;
-    None until the header is complete. ValueError if it isn't one, or is too large.
+    None until the header is complete. ValueError if it isn't one.
     """
     if len(data) < 2:
         return None
@@ -62,13 +58,12 @@ def message_length(data):
         raise ValueError("unsupported length")
     if len(data) < 2 + size:
         return None
-    length = 2 + size + int.from_bytes(data[2:2 + size], "big")
-    if length > MAX_MESSAGE:
-        raise ValueError("message too large")
-    return length
+    return 2 + size + int.from_bytes(data[2:2 + size], "big")
 
 
-class LdapProtocol(BaseProtocol):
+class LdapProtocol(FramedProtocol):
+
+    max_message = 10485760  # Active Directory's MaxReceiveBuffer default
 
     # DSID and version tag vary per Windows Server version
     _dsid_map = {
@@ -169,27 +164,15 @@ class LdapProtocol(BaseProtocol):
             f'80090308: LdapErr: {self._dsid}, comment: AcceptSecurityContext error, data {data}, {self._vtag}'
         )
 
-    def connection_made(self, transport) -> None:
-        self.transport = transport
-        self.buffer = b""
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+    def frame(self, buffer):
+        return message_length(buffer)
 
-    def data_received(self, data):
-        # process request
-        self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
-
-        # A read can hold part of a message, or several: each is handled once complete
-        self.buffer += data
+    def message_received(self, message):
         try:
-            while (length := message_length(self.buffer)) and len(self.buffer) >= length:
-                message, self.buffer = self.buffer[:length], self.buffer[length:]
-                try:
-                    responses = self.process_request(message)
-                except Exception:
-                    responses = []
-                self.send_responses(responses)
-        except ValueError:
-            self.transport.close()
+            responses = self.process_request(message)
+        except Exception:
+            responses = []
+        self.send_responses(responses)
 
     def process_request(self, request):
         ldapMessage, _ = decoder.decode(request, asn1Spec=ldapasn1.LDAPMessage())

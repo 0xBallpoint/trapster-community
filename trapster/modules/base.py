@@ -53,6 +53,51 @@ class BaseProtocol(asyncio.Protocol):
         self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
         self.transport.close()
 
+class FramedProtocol(BaseProtocol):
+    """
+    For TCP protocols made of messages. A read can hold part of a message, or several:
+    reads are buffered, and each complete message goes to message_received().
+    Subclasses define frame(), and max_message, the most they let a client buffer.
+    """
+
+    max_message = 64 * 1024
+    log_reads = True  # a DATA event for each read
+
+    def connection_made(self, transport) -> None:
+        self.transport = transport
+        self.buffer = b""
+        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+
+    def data_received(self, data):
+        if self.log_reads:
+            self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+        self.buffer += data
+        while self.buffer and not self.transport.is_closing():
+            try:
+                length = self.frame(self.buffer)
+            except ValueError:
+                self.transport.close()
+                return
+            if (length or len(self.buffer)) > self.max_message:
+                self.transport.close()
+                return
+            if length is None or len(self.buffer) < length:
+                return
+            message, self.buffer = self.buffer[:length], self.buffer[length:]
+            self.message_received(message)
+
+    def frame(self, buffer):
+        """
+        Length of the message starting `buffer` (at least 1), as soon as it is known,
+        even if the buffer doesn't hold all of it yet; None while it isn't known.
+        ValueError if the client isn't speaking the protocol.
+        """
+        raise NotImplementedError
+
+    def message_received(self, message):
+        raise NotImplementedError
+
+
 class BaseHoneypot:
     """common class to all trapster instance"""
 
