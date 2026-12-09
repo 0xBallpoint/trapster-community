@@ -5,6 +5,8 @@ import struct
 from trapster.libs import dns
 from trapster.modules.base import BaseHoneypot, BaseProtocol, UdpTransporter
 
+RESOLVER_TIMEOUT = 5  # seconds to wait for target_dns
+
 
 class EchoClientProtocol(asyncio.DatagramProtocol):
     def __init__(self, message, on_con_lost):
@@ -17,8 +19,12 @@ class EchoClientProtocol(asyncio.DatagramProtocol):
         self.transport = transport
         self.transport.sendto(self.message)
 
-    def datagram_received(self, data, addr):        
+    def datagram_received(self, data, addr):
         self.return_data = data
+        self.transport.close()
+
+    def error_received(self, exc):
+        # e.g. port unreachable: no resolver on target_dns
         self.transport.close()
 
     def connection_lost(self, exc):
@@ -64,11 +70,14 @@ class DnsUdpProtocol(BaseProtocol):
             remote_addr=(self.config.get('target_dns', '127.0.0.1'), 53))
 
         try:
-            # send back data from the legit dns server
-            await on_con_lost
-            self.transport.sendto(protocol.return_data, addr)
+            await asyncio.wait_for(on_con_lost, RESOLVER_TIMEOUT)
+        except TimeoutError:
+            return
         finally:
-            transport.close()        
+            transport.close()
+        # send back data from the legit dns server, if it answered
+        if protocol.return_data:
+            self.transport.sendto(protocol.return_data, addr)
 
 
 class DnsTcpProtocol(BaseProtocol):
@@ -107,7 +116,7 @@ class DnsTcpProtocol(BaseProtocol):
         """Forward the queries in order to the real resolver, over TCP too."""
         try:
             reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self.config.get('target_dns', '127.0.0.1'), 53), 5)
+                asyncio.open_connection(self.config.get('target_dns', '127.0.0.1'), 53), RESOLVER_TIMEOUT)
         except (TimeoutError, OSError):
             self.transport.close()
             return
@@ -115,8 +124,8 @@ class DnsTcpProtocol(BaseProtocol):
             while True:
                 message = await self.queue.get()
                 writer.write(len(message).to_bytes(2, "big") + message)
-                length = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 5), "big")
-                answer = await asyncio.wait_for(reader.readexactly(length), 5)
+                length = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), RESOLVER_TIMEOUT), "big")
+                answer = await asyncio.wait_for(reader.readexactly(length), RESOLVER_TIMEOUT)
                 self.transport.write(length.to_bytes(2, "big") + answer)
         except (TimeoutError, OSError, asyncio.IncompleteReadError):
             self.transport.close()
