@@ -12,6 +12,7 @@ def connect(protocol, peer=None):
     protocol.logger = MagicMock(JsonLogger('trapster-1'))
     transport = MagicMock()
     transport.is_closing.return_value = False
+    transport.close.side_effect = lambda: setattr(transport.is_closing, "return_value", True)
     if peer:
         transport.get_extra_info.return_value = peer
     protocol.connection_made(transport)

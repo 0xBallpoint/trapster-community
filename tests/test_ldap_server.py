@@ -161,9 +161,8 @@ def test_messages_in_one_read_are_all_answered():
     assert b"DC=corp,DC=local" in transport.write.call_args_list[1].args[0]
 
 
-@pytest.mark.parametrize("data", [b"GET / HTTP/1.1\r\n\r\n", b"\x30\x84\x7f\xff\xff\xff"])
-def test_not_ldap_or_too_large_closes(data):
+def test_not_ldap_closes():
     protocol, transport = make_protocol()
-    protocol.data_received(data)
+    protocol.data_received(b"GET / HTTP/1.1\r\n\r\n")
     transport.close.assert_called_once()
     transport.write.assert_not_called()

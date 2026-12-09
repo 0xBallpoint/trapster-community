@@ -33,18 +33,45 @@ class UdpTransporter:
         return None
 
 class BaseProtocol(asyncio.Protocol):
-    """common class to all protocol handler"""
+    """
+    Common class to all protocol handlers. A read can hold part of a message, or several:
+    reads are buffered, and each complete message, as frame() delimits it, goes to
+    message_received(). Protocols that read the stream themselves override data_received().
+    """
+
+    max_message = 64 * 1024  # the most a client can make us buffer
+
     def __init__(self):
         self.protocol_name = "base"
 
     def connection_made(self, transport) -> None:
         self.transport = transport
+        self.buffer = bytearray()
         self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
-        self.transport.close()
-        
+
     def data_received(self, data):
         self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
-        self.transport.close()
+        self.buffer += data
+        while self.buffer and not self.transport.is_closing():
+            try:
+                length = self.frame(self.buffer)
+            except ValueError:  # not this protocol
+                self.transport.close()
+                return
+            if not length or len(self.buffer) < length:
+                break
+            message = bytes(self.buffer[:length])
+            del self.buffer[:length]
+            self.message_received(message)
+        if len(self.buffer) > self.max_message:
+            self.transport.close()
+
+    def frame(self, buffer):
+        """Length of the message starting `buffer`, None if not known yet; ValueError if it isn't one."""
+        raise ValueError("no protocol")
+
+    def message_received(self, message):
+        pass
 
     def connection_lost(self, exc: Exception | None) -> None:
         self.transport.close()
