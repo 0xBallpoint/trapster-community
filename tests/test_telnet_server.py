@@ -186,3 +186,35 @@ def test_generic_telnet_line_endings(packets):
         protocol.data_received(packet)
     logins = [c for c in protocol.logger.log.call_args_list if c.args[0] == "telnet." + protocol.logger.LOGIN]
     assert len(logins) == 1 and logins[0].kwargs["extra"] == {"username": "root", "password": "secret"}
+
+
+def generic_logins(protocol):
+    return [c.kwargs["extra"] for c in protocol.logger.log.call_args_list if c.args[0] == "telnet." + protocol.logger.LOGIN]
+
+
+@pytest.mark.parametrize("packets", [
+    [b"\xff\xfd\x01\xff\xfb\x18root\r\nsecret\r\n"],                      # option replies with the login (bots)
+    [b"ro", b"\xff\xfa\x1f\x00\x50\x00\x18\xff\xf0", b"ot\r\nsecret\r\n"],  # a window resize mid-line
+    [b"root\r\nsec\xff", b"\xfd\x01ret\r\n"],                              # a command split across reads
+])
+def test_generic_telnet_commands_mixed_with_text(packets):
+    protocol, transport = connect(telnet.TelnetProtocol(config={}))
+    for packet in packets:
+        protocol.data_received(packet)
+    assert generic_logins(protocol) == [{"username": "root", "password": "secret"}]
+
+
+def test_line_ending_split_across_reads(session):
+    protocol, transport, _ = session
+    login(protocol, transport)
+    for packet in (b"root\r", b"\n", b"toor\r", b"\n"):
+        protocol.data_received(packet)
+    assert generic_logins(protocol) == [{"username": "root", "password": "toor"}]
+
+
+def test_unterminated_subnegotiation_is_bounded(session):
+    protocol, transport, _ = session
+    protocol.data_received(b"\xff\xfa\x18")
+    while not transport.is_closing():
+        assert len(protocol.buffer) <= protocol.max_message
+        protocol.data_received(b"A" * 1024)

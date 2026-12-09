@@ -20,7 +20,47 @@ EL   = b'\xf8'  # Erase line
 GA   = b'\xf9'  # Go ahead
 SB   = b'\xfa'  # Subnegotiation of the indicated option follows
 
-class TelnetProtocol(BaseProtocol):
+class TelnetStream(BaseProtocol):
+    """
+    The client's stream cut into text and commands (RFC 854): text up to the next IAC, an
+    escaped 0xFF (IAC IAC), IAC + a command, IAC WILL/WONT/DO/DONT + an option, or IAC SB ... IAC SE.
+    """
+
+    def frame(self, buffer):
+        if buffer[0] != IAC[0]:
+            end = buffer.find(IAC)
+            return end if end > 0 else len(buffer)
+        if len(buffer) < 2:
+            return None
+        if buffer[1:2] in (WILL, WONT, DO, DONT):
+            return 3 if len(buffer) >= 3 else None
+        if buffer[1:2] == SB:
+            end = buffer.find(IAC + SE)
+            return end + 2 if end >= 0 else None
+        return 2
+
+    def message_received(self, message):
+        command = message[1:2]
+        if message[0] != IAC[0]:
+            self.on_text(message)
+        elif command == IAC:
+            self.on_text(IAC)
+        elif command in (WILL, WONT, DO, DONT):
+            self.on_option(command, message[2])
+        elif command == SB:
+            self.on_subnegotiation(message[2:-2])
+
+    def on_text(self, text):
+        pass
+
+    def on_option(self, command, option):
+        pass
+
+    def on_subnegotiation(self, payload):
+        pass
+
+
+class TelnetProtocol(TelnetStream):
     """
     Telnet Honeypot server based on https://www.rfc-editor.org/rfc/rfc854
     Banners sourced from nmap service fingerprint database (nmap-service-probes).
@@ -107,8 +147,7 @@ class TelnetProtocol(BaseProtocol):
         self.after_cr = False
 
     def connection_made(self, transport):
-        self.transport = transport
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+        super().connection_made(transport)
 
         version_key = self.config.get('version', 'Cisco router telnetd / IOS')
         self._version = self.versions.get(version_key, self.versions['Cisco router telnetd / IOS'])
@@ -124,37 +163,18 @@ class TelnetProtocol(BaseProtocol):
             self.state = 'MENU'
 
     def data_received(self, data):
-
-        if IAC in data:
+        if IAC in data:  # negotiation is logged, typed text only as the login
             self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
-            self.handle_telnet_command(data)
-        else:
-            self.handle_user_input(data)
+        self.receive(data)
 
-    def handle_telnet_command(self, data):
-        # Handle incoming Telnet commands here
-        i = 0
-        while i < len(data):
-            if data[i] == IAC[0]:
-                i += 1
-                if i < len(data) and data[i] in [WILL[0], WONT[0], DO[0], DONT[0]]:
-                    option = data[i]
-                    i += 1
-                    if i < len(data):
-                        option_code = data[i]
-                        # For simplicity, we'll just respond with DONT for DO and WONT for WILL
-                        if option == DO[0]:
-                            self.transport.write(IAC + DONT + bytes([option_code]))
-                        elif option == WILL[0]:
-                            self.transport.write(IAC + WONT + bytes([option_code]))
-                        i += 1
-                else:
-                    # Handle other Telnet commands like SE, NOP, etc.
-                    i += 1
-            else:
-                i += 1
+    def on_option(self, command, option):
+        # refuse every option: DONT for DO, WONT for WILL
+        if command == DO:
+            self.transport.write(IAC + DONT + bytes([option]))
+        elif command == WILL:
+            self.transport.write(IAC + WONT + bytes([option]))
 
-    def handle_user_input(self, data):
+    def on_text(self, data):
         if self.state == 'MENU':
             self.transport.close()
             return
@@ -205,7 +225,7 @@ class TelnetProtocol(BaseProtocol):
         self.transport.write(self._version["failure"])
         self.transport.close()
 
-class InetutilsTelnetProtocol(BaseProtocol):
+class InetutilsTelnetProtocol(TelnetStream):
     """
     GNU inetutils telnetd + login, as installed by Debian 12's "telnetd" package.
     Captured from debian:12 with openbsd-inetd: the server negotiates in stages and waits for
@@ -230,10 +250,8 @@ class InetutilsTelnetProtocol(BaseProtocol):
         self.protocol_name = "telnet"
 
     def connection_made(self, transport):
-        self.transport = transport
-        self.logger.log(self.protocol_name + "." + self.logger.CONNECTION, self.transport)
+        super().connection_made(transport)
         self.hostname = (self.config.get("hostname") or "debian").encode()
-        self.buffer = b""
         self.received = b""                       # client bytes not logged yet
         self.answers = {}                         # (our verb, option) -> client agreed
         self.pending = set(self.STAGE1)
@@ -241,6 +259,7 @@ class InetutilsTelnetProtocol(BaseProtocol):
         self.slc = None                           # client's LINEMODE SLC triplets
         self.state = "negotiate"
         self.line = b""
+        self.after_cr = False                     # a "\r" ended the last text: a "\n" or "\0" may follow
         self.username = b""
         self.tries = 0
         self.tm_answered = False
@@ -267,34 +286,7 @@ class InetutilsTelnetProtocol(BaseProtocol):
         self.received += data
         if len(self.received) >= self.DATA_LOG_MAX:
             self.log_received()
-        self.buffer += data
-        text = b""
-        while self.buffer:
-            if self.buffer[0] != IAC[0]:
-                end = self.buffer.find(IAC)
-                end = len(self.buffer) if end < 0 else end
-                text, self.buffer = text + self.buffer[:end], self.buffer[end:]
-                continue
-            if len(self.buffer) < 2:
-                break
-            command = self.buffer[1:2]
-            if command == IAC:                    # escaped 0xFF
-                text, self.buffer = text + IAC, self.buffer[2:]
-            elif command in (WILL, WONT, DO, DONT):
-                if len(self.buffer) < 3:
-                    break
-                self.on_option(command, self.buffer[2])
-                self.buffer = self.buffer[3:]
-            elif command == SB:
-                end = self.buffer.find(IAC + SE)
-                if end < 0:
-                    break
-                self.on_subnegotiation(self.buffer[2:end])
-                self.buffer = self.buffer[end + 2:]
-            else:
-                self.buffer = self.buffer[2:]
-        if text and self.state in ("username", "password"):
-            self.on_text(text)
+        self.receive(data)
 
     def on_option(self, command, option):
         ours = {WILL: DO, WONT: DO, DO: WILL, DONT: WILL}[command]  # what we asked for
@@ -371,6 +363,11 @@ class InetutilsTelnetProtocol(BaseProtocol):
         self.transport.close()
 
     def on_text(self, text):
+        if self.after_cr and text[:1] in (b"\n", b"\x00"):
+            text = text[1:]  # the end of a "\r\n" split across reads
+        self.after_cr = False
+        if self.state not in ("username", "password"):
+            return
         i = 0
         while i < len(text):
             c = text[i:i + 1]
@@ -378,6 +375,7 @@ class InetutilsTelnetProtocol(BaseProtocol):
             if c in (b"\r", b"\n"):
                 if c == b"\r" and text[i:i + 1] in (b"\n", b"\x00"):
                     i += 1
+                self.after_cr = c == b"\r" and i == len(text)
                 self.enter()
                 if self.state == "closed":
                     return
