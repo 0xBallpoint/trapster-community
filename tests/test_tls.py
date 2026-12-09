@@ -3,13 +3,14 @@ import contextlib
 import datetime
 import pathlib
 import ssl
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from cryptography import x509
 
 from trapster.libs.tls import StartTLS, ensure_files, ensure_self_signed, make_cert, pem, server_context
 from trapster.modules import HttpsHoneypot, MysqlHoneypot
+from trapster.modules.base import BaseProtocol
 
 
 def test_make_cert_self_signed_and_signed_by_ca():
@@ -63,16 +64,6 @@ def test_server_context_from_files_and_memory(tmp_path):
     assert server_context(tmp_path / "missing.pem", tmp_path / "missing.key") is None
 
 
-def test_start_tls_pauses_reading_at_once():
-    protocol = StartTLS()
-    protocol.transport = MagicMock()
-    with patch("trapster.libs.tls.asyncio.get_running_loop") as loop:
-        protocol.start_tls(MagicMock())
-    protocol.transport.pause_reading.assert_called_once()
-    loop.return_value.create_task.assert_called_once()
-    loop.return_value.create_task.call_args.args[0].close()  # coroutine never awaited here
-
-
 def test_start_tls_without_context_closes():
     protocol = StartTLS()
     protocol.transport = MagicMock()
@@ -81,38 +72,50 @@ def test_start_tls_without_context_closes():
 
 
 @pytest.mark.asyncio
-async def test_start_tls_reply_to_data_sent_with_finished_is_encrypted():
-    # libpq sends its startup packet in the same flight as its Finished
-    class Echo(StartTLS, asyncio.Protocol):
-        def connection_made(self, transport):
-            self.transport = transport
+@pytest.mark.parametrize("hello_with_trigger", [False, True])
+async def test_start_tls_takes_what_the_client_sends_at_once(hello_with_trigger):
+    # MySQL clients send their ClientHello right behind the SSLRequest, with no reply to
+    # wait for; libpq sends its first message with its Finished: all of it goes through TLS
+    class Echo(StartTLS, BaseProtocol):
+        def frame(self, buffer):
+            return buffer.find(b"\n") + 1 or None
 
-        def data_received(self, data):
-            if data == b"STARTTLS":
+        def message_received(self, line):
+            if line == b"STARTTLS\n":
                 self.transport.write(b"S")
                 self.start_tls(ctx)
             else:
-                self.transport.write(b"echo:" + data)
+                self.transport.write(b"echo:" + line)
+
+    def factory():
+        protocol = Echo()
+        protocol.logger = MagicMock()
+        return protocol
 
     cert, key = make_cert("host")
     ctx = server_context(pem(cert), pem(key))
-    server = await asyncio.get_running_loop().create_server(Echo, "127.0.0.1", 0)
+    server = await asyncio.get_running_loop().create_server(factory, "127.0.0.1", 0)
     reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
-    writer.write(b"STARTTLS")
-    assert await reader.readexactly(1) == b"S"
 
     client = ssl.create_default_context()
     client.check_hostname, client.verify_mode = False, ssl.CERT_NONE
     incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
     tls = client.wrap_bio(incoming, outgoing)
+    with contextlib.suppress(ssl.SSLWantReadError):
+        tls.do_handshake()
+    hello = outgoing.read()
+    writer.write(b"STARTTLS\n" + (hello if hello_with_trigger else b""))
+    assert await reader.readexactly(1) == b"S"
+    if not hello_with_trigger:
+        writer.write(hello)
     while True:
+        incoming.write(await asyncio.wait_for(reader.read(65536), 5))
         try:
             tls.do_handshake()
             break
         except ssl.SSLWantReadError:
             writer.write(outgoing.read())
-            incoming.write(await reader.read(65536))
-    tls.write(b"hello")
+    tls.write(b"hello\n")
     writer.write(outgoing.read())  # Finished and application data together
 
     reply = b""
@@ -120,7 +123,7 @@ async def test_start_tls_reply_to_data_sent_with_finished_is_encrypted():
         incoming.write(await asyncio.wait_for(reader.read(65536), 5))
         with contextlib.suppress(ssl.SSLWantReadError):
             reply = tls.read()
-    assert reply == b"echo:hello"
+    assert reply == b"echo:hello\n"
     writer.close()
     server.close()
 

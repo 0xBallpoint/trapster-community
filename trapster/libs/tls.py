@@ -179,42 +179,23 @@ def server_context(cert, key, max_tls12=False):
 
 class StartTLS:
     """
-    For asyncio protocols that switch an open connection to TLS (STARTTLS-like).
-    The client often sends its ClientHello without waiting for a reply: reading is
-    paused at once, so those bytes reach the TLS layer rather than data_received().
+    For protocols that switch an open connection to TLS (STARTTLS-like). From the call on,
+    what the client sends goes through TLS, including what is already in self.buffer:
+    the client often sends its ClientHello without waiting for a reply.
     """
 
     def start_tls(self, ctx):
         if ctx is None:
             self.transport.close()
             return
-        self.transport.pause_reading()
-        asyncio.get_running_loop().create_task(self._upgrade(ctx))
-
-    async def _upgrade(self, ctx):
-        # The client's first message can come with its Finished, before start_tls() returns:
-        # held until self.transport is the TLS transport, else the reply would go out in clear
-        pending = _Pending(self)
-        try:
-            self.transport = await asyncio.get_running_loop().start_tls(
-                self.transport, pending, ctx, server_side=True)
-        except Exception:
-            self.transport.close()
-            return
-        self.transport.set_protocol(self)
-        for data in pending.data:
-            self.data_received(data)
-
-
-class _Pending(asyncio.Protocol):
-    """Holds what arrives during a StartTLS upgrade."""
-
-    def __init__(self, protocol):
-        self.data = []
-        self.connection_lost = protocol.connection_lost
-
-    def data_received(self, data):
-        self.data.append(data)
+        tls = TLSServerProtocol(self, ctx, connected=True)
+        tls.connection_made(self.transport)
+        self.transport.set_protocol(tls)
+        self.transport = tls
+        leftover = bytes(self.buffer)
+        self.buffer.clear()
+        if leftover:
+            tls.data_received(leftover)
 
 
 class TLSServerProtocol(asyncio.Protocol):
@@ -222,15 +203,17 @@ class TLSServerProtocol(asyncio.Protocol):
     Server-side TLS over memory BIOs, in place of create_server(ssl=...): when the
     handshake fails, the TLS alert is sent before closing, as a TLS server does
     (asyncio's own TLS layer closes without it). The wrapped protocol sees this
-    object as its transport, from the end of the handshake.
+    object as its transport, from the end of the handshake, or at once with
+    `connected` (STARTTLS: the protocol already has the connection).
     """
 
-    def __init__(self, protocol, ctx):
+    def __init__(self, protocol, ctx, connected=False):
         self.protocol = protocol
         self.ctx = ctx
         self.transport = None
         self.tls = None
         self.established = False
+        self.connected = connected
 
     def connection_made(self, transport):
         self.transport = transport
@@ -251,7 +234,9 @@ class TLSServerProtocol(asyncio.Protocol):
                 return
             self.established = True
             self._flush()
-            self.protocol.connection_made(self)
+            if not self.connected:
+                self.connected = True
+                self.protocol.connection_made(self)
 
         clear, closed = b"", False
         try:
@@ -270,8 +255,8 @@ class TLSServerProtocol(asyncio.Protocol):
             self.close()
 
     def connection_lost(self, exc):
-        if self.established:
-            self.established = False
+        if self.connected:
+            self.connected = False
             self.protocol.connection_lost(exc)
 
     def _flush(self):
