@@ -51,6 +51,10 @@ class BaseProtocol(asyncio.Protocol):
 
     def data_received(self, data):
         self.logger.log(self.protocol_name + "." + self.logger.DATA, self.transport, data=data)
+        self.receive(data)
+
+    def receive(self, data):
+        """Buffer `data` and hand over each complete message (for protocols that log differently)."""
         self.buffer += data
         while self.buffer and not self.transport.is_closing():
             try:
