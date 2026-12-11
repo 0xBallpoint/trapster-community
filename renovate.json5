@@ -81,7 +81,7 @@
 
   // uv version Renovate uses to regenerate uv.lock (Renovate updates it itself)
   constraints: {
-    uv: '0.13.9',
+    uv: '0.13.13',
   },
 
   // Python dependencies live in pyproject.toml and uv.lock
